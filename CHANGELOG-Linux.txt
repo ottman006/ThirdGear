@@ -11,8 +11,9 @@ Tested
   identical, and the rest differs by little.
 
 Good to know
-- The Vulkan engine was made and tested without a real graphics card. If anything looks wrong with
-  it, choose OpenGL again and report it, with the files in Logs and the name of your graphics card.
+- So far the Vulkan engine has run on one real graphics card, an Intel UHD Graphics 630. AMD and
+  NVIDIA cards are not tested yet. If anything looks wrong with it, choose OpenGL again and report
+  it, with the files in Logs and the name of your graphics card.
 
 
 ThirdGear, version 1.5.1
