@@ -151,6 +151,7 @@ void ipx_peers(const char *file) {
         if (sscanf(l, "%u.%u.%u.%u", &a, &b, &c, &d) == 4 && a < 224 && b < 256 && c < 256 && d < 256) g_peer[g_npeer++] = a << 24 | b << 16 | c << 8 | d;
     if (f) fclose(f);
 }
+static uint16_t g_myport;
 static uint32_t g_nip[16], g_nmask[16];
 static int g_nnet;
 static void nets_look(void) {
@@ -162,8 +163,51 @@ static void nets_look(void) {
     g_nnet = pn_nets(g_nip, g_nmask, 16);
     if (g_nnet != was) { was = g_nnet; rt_log("ipx: calling on %d networks and to %d listed PCs", g_nnet, g_npeer); }
 }
-static void call_all(const uint8_t *b, int n) {
+/* Through the firewalls. A PC's firewall throws away what comes unasked, and a broadcast it sent does not count
+ * as asking. So while the LAN screen is open every PC says a word to each address of its own network, from the
+ * port the game uses: whoever does the same is then somebody we have spoken to, and gets in, on both sides, with
+ * no port opened. Calls go to those PCs directly as well. */
+#define MAXNEAR 32
+static struct { uint32_t ip, t; uint16_t port; } g_near[MAXNEAR];
+static int g_nnear;
+static uint32_t g_t_race;                /* the last packet to one node: a race or a lobby is going on */
+static void near_heard(uint32_t ip, uint16_t port) {
+    int i, old = 0;
+    uint32_t now = plat_ticks_ms();
+    for (i = 0; i < g_nnear; i++) {
+        if (g_near[i].ip == ip && g_near[i].port == port) { g_near[i].t = now; return; }
+        if (now - g_near[i].t > now - g_near[old].t) old = i;
+    }
+    if (g_nnear < MAXNEAR) old = g_nnear++;
+    g_near[old].ip = ip; g_near[old].port = port; g_near[old].t = now;
+    rt_log("ipx: %u.%u.%u.%u:%u answers directly", ip >> 24, ip >> 16 & 255, ip >> 8 & 255, ip & 255, port);
+}
+static void say_hello(void) {
+    static const uint8_t hi[8] = {'T', 'G', 'K', 'A', 1, 0, 0, 0};
+    static uint32_t t_known, at, t_step;
+    uint32_t now = plat_ticks_ms();
+    int i, p;
+    if (!g_t_race) g_t_race = now - 60000;
+    if (now - t_known > 5000) {          /* the known ones, and the far ones of the list: keeps the way open */
+        t_known = now;
+        for (i = 0; i < g_nnear; i++) if (now - g_near[i].t < 60000) pn_sendto(g_link, hi, sizeof hi, g_near[i].ip, g_near[i].port);
+        for (i = 0; i < g_npeer; i++) for (p = 0; p < 4; p++) pn_sendto(g_link, hi, sizeof hi, g_peer[i], (uint16_t)(IPX_PORT0 + p));
+    }
+    if (now - t_step < 100 || now - g_t_race < 4000) return;     /* ten addresses ten times a second, and none during a race */
+    t_step = now;
+    nets_look();
+    for (p = 0; p < 10; p++, at++) {
+        uint32_t k = at & 1023, n = k >> 8, host = k & 255, ip;  /* up to four networks; of a big one the 256 addresses around ours */
+        if (n >= (uint32_t)g_nnet) { at = 0; break; }
+        if (g_nmask[n] >= 0xFFFFFFFEu) { at |= 255; continue; }
+        ip = (g_nip[n] & 0xFFFFFF00u) | host;
+        if (((ip ^ g_nip[n]) & g_nmask[n]) || ip == g_nip[n] || ip == (g_nip[n] & g_nmask[n]) || ip == (g_nip[n] | ~g_nmask[n])) continue;
+        pn_sendto(g_link, hi, sizeof hi, ip, IPX_PORT0);
+    }
+}
+static void call_all(uint8_t *b, int n) {
     int i, k, p, sent = 0;
+    uint32_t now = plat_ticks_ms();
     nets_look();
     for (i = 0; i < g_nnet; i++) {
         uint32_t to = g_nip[i] | ~g_nmask[i];
@@ -179,17 +223,20 @@ static void call_all(const uint8_t *b, int n) {
         if (k < g_nnet) continue;                        /* this PC, or one that has heard it already */
         for (p = 0; p < 4; p++) pn_sendto(g_link, b, n, g_peer[i], (uint16_t)(IPX_PORT0 + p));
     }
+    b[5] = 5;                            /* the direct copy (others look at it no further): heard_twice */
+    for (i = 0; i < g_nnear; i++) if (now - g_near[i].t < 60000) pn_sendto(g_link, b, n, g_near[i].ip, g_near[i].port);
+    b[5] = 4;
 }
-/* The same call can arrive over two networks. The copy that comes from another address of the same PC is
- * dropped; one that the sender said twice itself is not. */
+/* The same call can arrive over two networks, and both as a broadcast and directly. The second copy of it is
+ * dropped; a call that the game said twice itself is not. */
 static int heard_twice(const uint8_t *b, int n, uint32_t ip) {
-    static struct { uint32_t h, ip, t; } last[32];
+    static struct { uint32_t h, ip, t; uint8_t how; } last[32];
     static int at;
     uint32_t h = 2166136261u, now = plat_ticks_ms();
     int i;
     for (i = 6; i < n; i++) h = (h ^ b[i]) * 16777619u;
-    for (i = 0; i < 32; i++) if (last[i].h == h && last[i].ip != ip && last[i].ip && now - last[i].t < 300) return 1;
-    last[at].h = h; last[at].ip = ip; last[at].t = now; at = (at + 1) % 32;
+    for (i = 0; i < 32; i++) if (last[i].h == h && last[i].ip && (last[i].ip != ip || last[i].how != b[5]) && now - last[i].t < 300) return 1;
+    last[at].h = h; last[at].ip = ip; last[at].t = now; last[at].how = b[5]; at = (at + 1) % 32;
     return 0;
 }
 /* Behind two home routers two PCs can have the same address, and then take each other for themselves. With PCs
@@ -228,6 +275,9 @@ static int ipx_link_open(Cpu *c) {
     }
     if (g_link < 0) { rt_log("ipx: no free UDP port in %d..%d", IPX_PORT0, IPX_PORT0 + IPX_PORTS - 1); return 0; }
     pn_broadcast(g_link);
+#if defined(NFS3_GAMELIB)
+    g_myport = (uint16_t)(IPX_PORT0 + p);
+#endif
     g_no_lan = getenv("NFS3_NO_LAN") != NULL;
     if (online_start(c)) {               /* in a room: the node is the room id, the LAN still carries LAN peers */
         g_online = 1;
@@ -249,6 +299,11 @@ static int ipx_link_open(Cpu *c) {
 
 static int is_bcast(const uint8_t *n) { return (n[0] & n[1] & n[2] & n[3] & n[4] & n[5]) == 0xFF; }
 
+static void g_t_sent(void) {
+#if defined(NFS3_GAMELIB)
+    g_t_race = plat_ticks_ms();
+#endif
+}
 /* a packet to one node or to all: LAN peers over UDP, room members through the relay */
 static void ipx_link_send(const uint8_t *dnode, uint16_t dsock, uint16_t ssock, const uint8_t *data, int n) {
     uint8_t b[IPX_HDR + IPX_MAX], rh[4];
@@ -275,7 +330,7 @@ static void ipx_link_send(const uint8_t *dnode, uint16_t dsock, uint16_t ssock, 
             int i, m = online_peer_list(ids, 16);
             for (i = 0; i < m; i++) if (lan_find(ids[i]) < 0) online_send(ids[i], rh, 4, data, n);
         }
-    } else if ((k = lan_find(dnode)) >= 0) {
+    } else if (g_t_sent(), (k = lan_find(dnode)) >= 0) {
         pn_sendto(g_link, b, IPX_HDR + n, g_lan[k].ip, g_lan[k].port);
     } else if (g_online && online_is_peer(dnode)) {
         online_send(dnode, rh, 4, data, n);
@@ -323,8 +378,19 @@ static void ipx_pump(void) {
         return;
     }
     if (g_online) online_pump();
+#if defined(NFS3_GAMELIB)
+    if (!g_no_lan) say_hello();
+#endif
     for (k = 0; k < 256 && (n = pn_recvfrom(g_link, b, sizeof b, &ip, &port)) > 0; k++) {
         if (g_no_lan) continue;
+#if defined(NFS3_GAMELIB)
+        if (n == 8 && !memcmp(b, "TGKA\1", 5)) {
+            int i;
+            for (i = 0; i < g_nnet && g_nip[i] != ip; i++) ;
+            if (i == g_nnet || port != g_myport) near_heard(ip, port);
+            continue;
+        }
+#endif
         if (n < IPX_HDR || memcmp(b, "N3IX", 4) || b[4] != 1 || n - IPX_HDR > IPX_MAX) continue;
         if (!memcmp(b + 14, g_node, 6)) continue;            /* our own broadcast */
 #if defined(NFS3_GAMELIB)

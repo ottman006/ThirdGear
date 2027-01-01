@@ -809,6 +809,7 @@ static void scr_entry(void) {
     if (use_pad || entry_grid) hints(1, 0);
     else { float k, X = PX; keycap(X, LH - 44, "Enter", &k); X += k + 8; X += text(F_TEXT, 15, X, LH - 40, SOFT, "Done") + 22; keycap(X, LH - 44, "Esc", &k); text(F_TEXT, 15, X + k + 8, LH - 40, SOFT, "Cancel"); }
 }
+static int meet_was;                              /* how many players were listed last time */
 static void scr_meet(void) {
     static int rem = -1;
     Found f[64];
@@ -817,9 +818,8 @@ static void scr_meet(void) {
     static char hs[72][260];
     page_begin("Multiplayer");
     {   /* players come and go above the other rows: the chosen row stays chosen */
-        static int was;
-        if (n != was && focus_screen == S_MEET && focus >= was) { focus += n - was; if (focus < 0) focus = 0; }
-        was = n;
+        if (n != meet_was && focus >= meet_was) { focus += n - meet_was; if (focus < 0) focus = 0; }
+        meet_was = n;
     }
     for (i = 0; i < n; i++) {
         int other = strcmp(f[i].version, VERSION) != 0;
@@ -831,10 +831,16 @@ static void scr_meet(void) {
     }
     if (!n) {
         const char *t = sec < 0 ? "The search could not start: another program on this PC uses UDP port 21799." : sec < 9 ? "Looking for players..."
-            : "Nobody found yet. The other PC needs ThirdGear open, on the same network. If it is, a firewall may be in the way: allow UDP ports 21799 to 21815.";
+            : sec < 30 ? "Nobody found yet. Open this Multiplayer screen on the other PC too: then the two get through most firewalls by themselves."
+            : "Still nobody. Check that both PCs are on the same network (not guest Wi-Fi) and have the same version of ThirdGear. If they do, allow UDP ports 21799 to 21815 in the firewall of both.";
         row_y += 8 + text_wrap(F_TEXT, 17, PX + 18, row_y + 6, PW - 40, sec < 9 && sec >= 0 ? SOFT : WHITE, t) + 8;
     }
-    if (row("Start the game", "Play", "Then choose Connect Players, and LAN and friends. One creates a game, the others join it.", 0) && !root_state && setup_ready(kit, built)) { play = 1; return; }
+    {
+        int same = 0;
+        for (i = 0; i < n; i++) same += !strcmp(f[i].version, VERSION);
+        if (!same) snprintf(v, sizeof v, n ? "Nobody with your version" : "Nobody here yet"); else snprintf(v, sizeof v, same == 1 ? "1 player ready" : "%d players ready", same);
+    }
+    if (row("Start the game", v, "Wait until everybody you race with is listed above, then all start. In the game: Connect Players, LAN and friends. One creates a game, the others join it.", 0) && !root_state && setup_ready(kit, built)) { play = 1; return; }
     if (row("Your name", conf_get(&mine, "player_name", ""), "What others see here. In races the game uses the player name you set there.", 0)) { entry_open(1, "Your name", "What other ThirdGear players see in their list.", conf_get(&mine, "player_name", "")); return; }
     i = conf_int(&mine, "visible", 1);
     if (row("Others can find you", i ? "On" : "Off", "Shows your name and version to ThirdGear players on your network. Off: you still see them.", 1)) { conf_seti(&mine, "visible", !i); meet_sync(); }
@@ -1381,13 +1387,14 @@ int main(int argc, char **argv) {
         LW = (float)w / S; LH = (float)h / S;
         if (lastpx != (int)(S * 1000)) { lastpx = (int)(S * 1000); ui_reset(); }
 
-        if (screen != focus_screen) { focus_screen = screen; if (!focus_set) focus = screen == S_MEET ? meet_list(NULL, 0, NULL, NULL, NULL) : 0; scroll = scroll_to = 0; sure = 0; nav &= ~(unsigned)N_OK; clicked = 0; }
+        if (screen != focus_screen) { focus_screen = screen; if (!focus_set) focus = screen == S_MEET ? (meet_was = meet_list(NULL, 0, NULL, NULL, NULL)) : 0; scroll = scroll_to = 0; sure = 0; nav &= ~(unsigned)N_OK; clicked = 0; }
         focus_set = 0;
         if (nav & N_UP) focus--;
         if (nav & N_DOWN) focus++;
         if (count) focus = (focus + count) % count;
         count = 0;
         background();
+        meet_looking(screen == S_MEET || screen == S_ENTRY);
         {
             int s = screen;
             switch (s) {

@@ -37,7 +37,7 @@ static pthread_t th;
 static int running, quit_, fd = -1;
 static uint8_t me[8];
 static char my_name[32], my_version[12];
-static int visible = 1, playing, want_ts, ts_state, now_;
+static int visible = 1, playing, want_ts, ts_state, now_, looking;
 static Seen seen[MAXF];
 static int nseen;
 static uint32_t ts[MAXT], fr[MAXS];
@@ -90,6 +90,35 @@ static void call(int kind) {
     for (i = 0; i < nfr; i++) { for (j = 0; j < nt && t[j] != fr[i]; j++) ; if (j == nt && fr[i]) t[nt++] = fr[i]; }
     pthread_mutex_unlock(&mx);
     for (i = 0; i < nt; i++) if (!is_mine(t[i], n, k) && !is_near(t[i], n, m, k)) say(t[i], kind);
+}
+
+/* Through the firewalls: an answer to what this PC said itself is let in, an unasked call is not. While the
+ * Multiplayer screen is open a word goes to each address of this PC's networks, and the other PC does the same. */
+static void knock(void) {
+    static uint32_t at;
+    static long long pause;
+    uint32_t n[16], m[16];
+    int k, p;
+    if (!looking || ms() < pause) return;
+    k = nets(n, m, 16);
+    for (p = 0; p < 20; p++, at++) {
+        uint32_t net = at >> 8, ip;
+        if (net >= (uint32_t)k || net >= 4) { at = 0; pause = ms() + 3000; return; }
+        if (m[net] >= 0xFFFFFFFEu || getenv("NFS_LOOPBACK")) { at |= 255; continue; }
+        ip = (n[net] & 0xFFFFFF00u) | (at & 255);
+        if (((ip ^ n[net]) & m[net]) || ip == n[net] || ip == (n[net] & m[net]) || ip == (n[net] | ~m[net])) continue;
+        say(ip, ASK);
+    }
+}
+/* those already found are kept: their firewalls forget after half a minute */
+static void keep(void) {
+    uint32_t t[MAXF];
+    int i, n = 0;
+    struct in_addr a;
+    pthread_mutex_lock(&mx);
+    for (i = 0; i < nseen; i++) if (inet_aton(seen[i].f.ip, &a)) t[n++] = ntohl(a.s_addr);
+    pthread_mutex_unlock(&mx);
+    for (i = 0; i < n; i++) say(t[i], ASK);
 }
 
 static void hear(void) {
@@ -192,7 +221,8 @@ static void *loop(void *u) {
     while (!quit_) {
         struct pollfd p = {fd, POLLIN, 0};
         int i;
-        if (ms() - t > 3000) { t = ms(); call(ASK); }
+        if (ms() - t > 3000) { t = ms(); call(ASK); keep(); }
+        knock();
         if (poll(&p, 1, 200) > 0) hear();
         pthread_mutex_lock(&mx);
         for (i = 0; i < nseen; ) if (ms() - seen[i].seen > 11000) seen[i] = seen[--nseen]; else i++;
@@ -228,6 +258,7 @@ void meet_set(const char *name, int vis, int tail, const char *const *friends, i
     now_ = 1;
     pthread_mutex_unlock(&mx);
 }
+void meet_looking(int on) { looking = on; }
 void meet_playing(int on) { pthread_mutex_lock(&mx); playing = on; pthread_mutex_unlock(&mx); }
 void meet_stop(void) { if (!running) return; quit_ = 1; pthread_join(th, NULL); close(fd); fd = -1; running = 0; }
 
@@ -255,11 +286,19 @@ int meet_friend(const char *address, Found *f) {
     return r;
 }
 void meet_peers(const char *file) {
-    uint32_t t[MAXT + MAXS];
+    uint32_t t[MAXT + MAXS + MAXF];
     int i, j, n = 0;
     FILE *f;
     pthread_mutex_lock(&mx);
-    for (i = 0; i < nfr; i++) if (fr[i]) t[n++] = fr[i];
+    for (i = 0; i < nseen && n < 24; i++) {              /* those on the screen first: the game speaks to them at once */
+        struct in_addr a;
+        uint32_t ip;
+        if (!inet_aton(seen[i].f.ip, &a)) continue;
+        ip = ntohl(a.s_addr);
+        for (j = 0; j < n && t[j] != ip; j++) ;
+        if (j == n) t[n++] = ip;
+    }
+    for (i = 0; i < nfr; i++) { for (j = 0; j < n && t[j] != fr[i]; j++) ; if (j == n && fr[i]) t[n++] = fr[i]; }
     for (i = 0; i < nts && want_ts; i++) { for (j = 0; j < n && t[j] != ts[i]; j++) ; if (j == n) t[n++] = ts[i]; }
     pthread_mutex_unlock(&mx);
     if (!(f = fopen(file, "w"))) return;
