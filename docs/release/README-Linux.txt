@@ -1,4 +1,4 @@
-ThirdGear 1.1
+ThirdGear 1.2
 A native Linux port for your own copy of Need for Speed III: Hot Pursuit.
 Unofficial. Not affiliated with EA. Free.
 
@@ -14,7 +14,6 @@ FIRST START
   3. ThirdGear now builds the Linux game from your copy. This takes one to a few minutes,
      happens once, and nothing leaves your PC. It needs about 250 MB free while it works.
   4. Press Play.
-  Your settings, saves and folder from NFS3-Linux 1.0 are used as they are.
 
 LAUNCHER
   Works with a mouse, the keyboard or a controller.
@@ -39,13 +38,20 @@ PLAYING TOGETHER
   LAN (IPX) and TCP/IP in the game's Connect Players menu. The nfs3.xyz lobby is off: it is
   for its own web page only.
 
-PORTABLE
-  Make a folder named exactly like the AppImage plus .home (ThirdGear.AppImage.home), or use
-  your AppImage manager's portable option. Settings, saves and the built game stay there.
+YOUR FILES
+  The first start asks where they should go:
+  - "ThirdGear Data" next to the AppImage: move the two together to take your game along.
+  - ~/.local/share/ThirdGear: the usual place on Linux, hidden in your home folder.
+  In it: Saves, Settings, Built Game and Logs. The launcher opens it under Graphics and sound,
+  ThirdGear's files. Back up Saves and Settings; the rest can be made again.
+  Files of version 1.0 and 1.1 are copied over the first time. The old folder (.home next to the
+  AppImage, or ~/.local/share/NFS3) is left alone; delete it when you are happy.
 
-SETTINGS AND SAVES
-  ~/.local/share/NFS3   (the launcher's "Saves folder" opens it)
+UPDATES
+  When the launcher opens it asks GitHub for a newer version and tells you if there is one.
+  Nothing is installed without asking. Graphics and sound has the switch and "Check now".
+  If a new version ever does not start: delete it and take ".old" off the old one's name.
 
 IF SOMETHING GOES WRONG
   Game folder > Set up again builds the game anew.
-  nfs3.log in the saves folder says what happened; game/setup.log is about the set-up.
+  Logs in your ThirdGear folder: nfs3.log says what happened, setup.log is about the set-up.

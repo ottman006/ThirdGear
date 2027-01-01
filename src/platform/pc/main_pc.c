@@ -61,9 +61,10 @@ static int game_dir_ok(const char *root) {
 }
 
 /* why the game stops, in a window: the release has no console, and a launcher shows only an exit code (#30) */
+static char g_log_path[1100];
 static void message(const char *text) {
     char buf[1400];
-    snprintf(buf, sizeof buf, "%s\n\nThe log: %s/nfs3.log", text, g_user_root);
+    snprintf(buf, sizeof buf, "%s\n\nThe log: %s", text, g_log_path);
     SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR, "Need for Speed III: Hot Pursuit", buf, NULL);
 }
 
@@ -117,7 +118,7 @@ static void user_folder(void) {
 
 /* the last game folder that worked, so that the program can be started with a double-click (#11) */
 static void folder_file(char *out, size_t size) {
-    snprintf(out, size, "%s/gamefolder.txt", g_user_root);
+    snprintf(out, size, "%s/gamefolder.txt", g_cfg_root[0] ? g_cfg_root : g_user_root);
 }
 static const char *folder_recall(void) {
     static char dir[1024];
@@ -292,6 +293,8 @@ int main(int argc, char **argv) {
         else if (!strcmp(argv[i], "--choose-folder")) choose = 1;
         else if (!strcmp(argv[i], "--write-config")) cfg_only = 1;       /* the launcher: make port.txt when there is none */
         else if (!strcmp(argv[i], "--data") && i + 1 < argc) snprintf(g_user_root, sizeof g_user_root, "%s", argv[++i]), data = 1;   /* from the launcher */
+        else if (!strcmp(argv[i], "--settings") && i + 1 < argc) snprintf(g_cfg_root, sizeof g_cfg_root, "%s", argv[++i]);
+        else if (!strcmp(argv[i], "--log") && i + 1 < argc) snprintf(g_log_path, sizeof g_log_path, "%s", argv[++i]);
 #if defined(NFS3_GAMELIB)
         else if (!strcmp(argv[i], "--gamelib") && i + 1 < argc) lib = argv[++i];
 #endif
@@ -358,9 +361,8 @@ int main(int argc, char **argv) {
     }
     plat_mkdir(g_user_root);
     if (!own_user) {                                   /* the log in USER, and messages in a window */
-        char log[1100];
-        snprintf(log, sizeof log, "%s/nfs3.log", g_user_root);
-        if (!rt_log_open(log)) {
+        if (!g_log_path[0]) snprintf(g_log_path, sizeof g_log_path, "%s/nfs3.log", g_user_root);
+        if (!rt_log_open(g_log_path)) {
             char msg[1300];
             snprintf(msg, sizeof msg, "The game cannot write its settings and saves to\n%s\n\n"
                      "Move this program to a folder where files can be written.", g_user_root);
@@ -375,7 +377,7 @@ int main(int argc, char **argv) {
     /* the window takes the exe's icon (resource 1, CMakeLists.txt) when the build has one */
     SDL_SetHint(SDL_HINT_WINDOWS_INTRESOURCE_ICON, "1");
     SDL_SetHint(SDL_HINT_WINDOWS_INTRESOURCE_ICON_SMALL, "1");
-    #if defined(TG_VERSION)
+#if defined(TG_VERSION)
     SDL_SetAppMetadata("ThirdGear", TG_VERSION, "thirdgear");
 #endif
 #if defined(NFS3_GAMELIB)

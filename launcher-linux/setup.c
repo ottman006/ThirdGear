@@ -1,7 +1,7 @@
 /* ThirdGear launcher: sets the game up on this computer.
  *
  * ThirdGear itself holds nothing of the game. Here the translator (kit/translate, the port's lifter) turns
- * the player's own nfs3.exe into C, the small compiler in the kit turns that into <data>/game/gamelib.so,
+ * the player's own nfs3.exe into C, the small compiler in the kit turns that into gamelib.so in the data folder,
  * and everything in between is deleted. It happens once, and again when a new ThirdGear needs it. */
 #include <SDL3/SDL.h>
 #include <dirent.h>
@@ -47,13 +47,13 @@ static int read_line(const char *p, char *o, size_t n) {
     return o[0] != 0;
 }
 
-void setup_lib(char *o, size_t n, const char *d) { snprintf(o, n, "%s/game/gamelib.so", d); }
+void setup_lib(char *o, size_t n, const char *d) { snprintf(o, n, "%s/gamelib.so", d); }
 
 int setup_ready(const char *k, const char *d) {
     char p[1200], a[200], b[200];
     struct stat s;
     snprintf(p, sizeof p, "%s/id.txt", k); if (!read_line(p, a, sizeof a)) return 0;
-    snprintf(p, sizeof p, "%s/game/setup.txt", d); if (!read_line(p, b, sizeof b)) return 0;
+    snprintf(p, sizeof p, "%s/setup.txt", d); if (!read_line(p, b, sizeof b)) return 0;
     setup_lib(p, sizeof p, d);
     return !strcmp(a, b) && !stat(p, &s) && s.st_size > 1000000;
 }
@@ -133,7 +133,7 @@ static const char *build(void) {
     pid_t pid;
     struct statvfs vf;
 
-    snprintf(p, sizeof p, "%s/game", data); mkdir(p, 0755);
+    mkdir(data, 0755);
     wipe(work);
     if (mkdir(work, 0755)) return "ThirdGear cannot write in its own data folder. Is the drive full or read-only?";
     if (!statvfs(work, &vf) && (double)vf.f_bavail * (double)vf.f_frsize < 250e6)
@@ -223,7 +223,7 @@ static const char *build(void) {
         FILE *h;
         snprintf(from, sizeof from, "%s/gamelib.so", work); setup_lib(to, sizeof to, data);
         if (rename(from, to)) return "The finished game could not be saved.";
-        snprintf(p, sizeof p, "%s/game/setup.txt", data);
+        snprintf(p, sizeof p, "%s/setup.txt", data);
         if (!(h = fopen(p, "w"))) return "The finished game could not be saved.";
         fprintf(h, "%s\n", id);
         if (fclose(h)) return "The finished game could not be saved.";
@@ -247,14 +247,14 @@ static int worker(void *a) {
     return 0;
 }
 
-void setup_begin(const char *k, const char *d, const char *x) {
+void setup_begin(const char *k, const char *d, const char *log, const char *x) {
     if (!m) m = SDL_CreateMutex();
     setup_cancel();
     memset(&st, 0, sizeof st);
     st.running = 1; st.seconds_left = -1;
     snprintf(kit, sizeof kit, "%s", k); snprintf(data, sizeof data, "%s", d); snprintf(exe, sizeof exe, "%s", x);
-    snprintf(work, sizeof work, "%s/game/work", d);
-    snprintf(logf_, sizeof logf_, "%s/game/setup.log", d);
+    snprintf(work, sizeof work, "%s/work", d);
+    snprintf(logf_, sizeof logf_, "%s", log);
     SDL_SetAtomicInt(&stop, 0);
     thr = SDL_CreateThread(worker, "setup", NULL);
 }

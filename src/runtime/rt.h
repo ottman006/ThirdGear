@@ -66,6 +66,7 @@ static inline char *gstr(uint32_t a) { return a ? (char *)X86_PTR(a) : NULL; }
 /* ---- process ---------------------------------------------------------------------- */
 extern const X86Module *g_module;
 extern char g_host_root[1024];                  /* host directory holding the game */
+extern char g_cfg_root[1024];                   /* where port.txt and online.txt are; empty: in g_user_root */
 extern char g_user_root[1024];                  /* consoles: where the game's own saves go (rt_host_path); empty on PC */
 #define GUEST_ROOT "C:\\NFS3"
 extern char g_guest_cwd[260];

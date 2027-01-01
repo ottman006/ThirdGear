@@ -23,6 +23,7 @@
 #include "ui.h"
 #include "music.h"
 #include "setup.h"
+#include "update.h"
 
 #ifndef TG_VERSION
 #define TG_VERSION "dev"
@@ -36,11 +37,13 @@
 #define GREEN 0x8EE28AFFu
 #define PATCH_URL "https://veg.by/en/projects/nfs3/"
 
-enum { S_HOME, S_FIRST, S_BROWSE, S_SETUP, S_FAILED, S_GFX, S_CTRL, S_TEST, S_FOLDER, S_MUSIC, S_START };
+enum { S_HOME, S_FIRST, S_BROWSE, S_SETUP, S_FAILED, S_GFX, S_CTRL, S_TEST, S_FOLDER, S_MUSIC, S_START, S_WHERE, S_UPDATE };
 static int screen = S_HOME, screen_after_browse;
 
 static char here[1024], assets[1100], kit[1100], game_exe[1100], self[1100];
-static char data[1024], home[1024], root[1024], note[400];
+/* base: the folder with everything of ThirdGear's; in it: */
+static char base[1024], saves[1060], settings[1060], built[1060], logs[1060];
+static char home[1024], root[1024], note[400], info[400];
 static int root_state;                   /* 0 good, 1 none chosen, 2 not there or not the game, 3 another patch version */
 static SDL_Window *win;
 static int quit, focused = 1;
@@ -61,7 +64,7 @@ static void conf_load(Conf *c) {
     char p[1200], l[1400], *q;
     FILE *f;
     c->n = 0;
-    snprintf(p, sizeof p, "%s/%s", data, c->name);
+    snprintf(p, sizeof p, "%s/%s", settings, c->name);
     if (!(f = fopen(p, "r"))) return;
     while (c->n < 64 && fgets(l, sizeof l, f)) {
         if (l[0] == '#' || l[0] == ';' || !(q = strchr(l, '='))) continue;
@@ -84,7 +87,7 @@ static void conf_set(Conf *c, const char *k, const char *v) {
     for (i = c->n - 1; i >= 0 && strcmp(c->kv[i].k, k); i--) ;
     if (i < 0 && c->n < 64) { i = c->n++; snprintf(c->kv[i].k, sizeof c->kv[i].k, "%s", k); }
     if (i >= 0) { if (!strcmp(c->kv[i].v, v) && v[0]) return; snprintf(c->kv[i].v, sizeof c->kv[i].v, "%s", v); }
-    snprintf(p, sizeof p, "%s/%s", data, c->name); snprintf(t, sizeof t, "%s.new", p);
+    snprintf(p, sizeof p, "%s/%s", settings, c->name); snprintf(t, sizeof t, "%s.new", p);
     if (!(o = fopen(t, "w"))) return;
     if ((f = fopen(p, "r"))) {
         while (fgets(l, sizeof l, f)) {
@@ -136,7 +139,7 @@ static void folder_load(void) {
     char p[1200];
     FILE *f;
     root[0] = 0;
-    snprintf(p, sizeof p, "%s/gamefolder.txt", data);
+    snprintf(p, sizeof p, "%s/gamefolder.txt", settings);
     if ((f = fopen(p, "r"))) { if (!fgets(root, sizeof root, f)) root[0] = 0; fclose(f); root[strcspn(root, "\r\n")] = 0; }
     root_state = folder_state(root);
 }
@@ -172,7 +175,7 @@ static void folder_pick(const char *dir) {
         char *r = realpath(dir, NULL);
         snprintf(root, sizeof root, "%s", r ? r : dir);
         free(r);
-        snprintf(p, sizeof p, "%s/gamefolder.txt", data);
+        snprintf(p, sizeof p, "%s/gamefolder.txt", settings);
         if ((f = fopen(p, "w"))) { fprintf(f, "%s\n", root); fclose(f); }
     }
     root_state = 0; note[0] = 0;
@@ -181,13 +184,14 @@ static void folder_pick(const char *dir) {
 }
 
 static void begin_setup(void) {
-    char p[1400];
+    char p[1400], l[1100];
     find_nocase(p, sizeof p, root, "nfs3.exe");
-    setup_begin(kit, data, p);
+    snprintf(l, sizeof l, "%s/setup.log", logs);
+    setup_begin(kit, built, l, p);
     screen = S_SETUP;
 }
 static void after_folder(void) {
-    if (setup_ready(kit, data)) screen = S_HOME; else begin_setup();
+    if (setup_ready(kit, built)) screen = S_HOME; else begin_setup();
 }
 
 /* ======== other programs: with the player's own home, also in a portable AppImage ======== */
@@ -230,7 +234,7 @@ static void music_sync(void) {
     } else music_play(0, "", "");
     music_on(!muted, 700);
 }
-static void toggle_mute(void) { muted = !muted; conf_seti(&mine, "mute", muted); music_on(!muted, 250); }
+static void toggle_mute(void) { muted = !muted; if (settings[0]) conf_seti(&mine, "mute", muted); music_on(!muted, 250); }
 
 /* ======== controllers ======== */
 #define MAXP 8
@@ -467,16 +471,16 @@ static void res_list(void) {
 }
 static void ensure_port(void) {                    /* the game itself writes port.txt, with its explanations */
     char p[1200];
-    snprintf(p, sizeof p, "%s/port.txt", data);
+    snprintf(p, sizeof p, "%s/port.txt", settings);
     if (!is_file(p)) {
         pid_t pid = fork();
         int st;
-        if (!pid) { execl(game_exe, game_exe, "--data", data, "--write-config", (char *)NULL); _exit(127); }
+        if (!pid) { execl(game_exe, game_exe, "--data", saves, "--settings", settings, "--write-config", (char *)NULL); _exit(127); }
         if (pid > 0) waitpid(pid, &st, 0);
     }
     conf_load(&port);
 }
-static int sure;
+static int sure, asked, update_back = S_HOME;
 
 static void scr_gfx(void) {
     page_begin("Graphics and sound");
@@ -493,9 +497,19 @@ static void scr_gfx(void) {
     if (row("Menu music", "Choose", "The song this launcher plays, its volume, or your own music.", 0)) { screen = S_MUSIC; return; }
     CHOICE(&mine, "Police lights", "lights", "1", "The flashing lights behind this menu.", ONOFF);
     CHOICE(&mine, "Skip this launcher", "skip", "0", "Goes straight into the game next time. Press any button or key while it starts to get this launcher back.", ONOFF);
-    if (row("Saves folder", "Open", "Your saves, records, replays and settings.", 0)) run_desktop("xdg-open", data);
+    if (row("ThirdGear's files", "Open", "The folder with your saves, settings, built game and logs.", 0)) run_desktop("xdg-open", base);
+    CHOICE(&mine, "Look for updates", "updates", "1", "Asks GitHub for a newer version when this launcher opens. Nothing is installed without asking you.", ONOFF);
+    {
+        Update u;
+        update_poll(&u);
+        if (row("Check for updates now", u.state == U_CHECKING ? "Checking..." : u.state == U_FOUND ? "New version" : u.state == U_FAILED && asked ? "No answer" : u.state == U_NONE && asked ? "You have the newest" : "v" VERSION,
+                u.state == U_FAILED && asked ? u.error : "Looks for a newer ThirdGear on its GitHub page.", 0)) {
+            if (u.state == U_FOUND) { screen = S_UPDATE; update_back = S_GFX; return; }
+            asked = 1; conf_set(&mine, "skip_version", "-"); conf_set(&mine, "update_later", "0"); update_check(VERSION);
+        }
+    }
     if (row(sure ? "Press again to reset" : "Reset settings", "", "Puts graphics, sound and controller settings back to the start. Saves are kept.", 0)) {
-        if (sure++) { char p[1200]; snprintf(p, sizeof p, "%s/port.txt", data); unlink(p); ensure_port(); sure = 0; }
+        if (sure++) { char p[1200]; snprintf(p, sizeof p, "%s/port.txt", settings); unlink(p); ensure_port(); sure = 0; }
     }
     if (nav & (N_UP | N_DOWN)) sure = 0;
     page_end();
@@ -701,6 +715,9 @@ static void scr_browse(void) {
     if (go[0]) browse(go);
 }
 
+static void window_close_all(void);
+static int update_offer(Update *u);
+static float news_y;
 /* ======== the other screens ======== */
 static void title(void) {
     text(F_TITLE, 96, PX - 2, 62, WHITE, "ThirdGear");
@@ -716,14 +733,26 @@ static void scr_home(void) {
     title();
     if (button(PX, y, 400, 76, 38, "Play", 1)) {
         if (root_state) { snprintf(note, sizeof note, "%s", state_text(root_state)); screen = S_FIRST; }
-        else if (!setup_ready(kit, data)) begin_setup();
+        else if (!setup_ready(kit, built)) begin_setup();
         else play = 1;
     }
     if (button(PX, y + 88, 400, 52, 24, "Graphics and sound", 0)) screen = S_GFX;
     if (button(PX, y + 152, 400, 52, 24, "Controllers", 0)) screen = S_CTRL;
     if (button(PX, y + 216, 400, 52, 24, "Game folder", 0)) screen = S_FOLDER;
     if (button(PX, y + 280, 400, 44, 22, "Quit", 0)) quit = 1;
-    footer(note[0] ? note : "Game found, Modern Patch v1.6.1", note[0] ? RED : WHITE);
+    footer(note[0] ? note : info[0] ? info : "Game found, Modern Patch v1.6.1", note[0] ? RED : info[0] ? GREEN : WHITE);
+    {
+        Update u;
+        if (update_offer(&u)) {
+            float w = 250, x = LW - 56 - w, yy = 160;
+            char t[80];
+            int f;
+            snprintf(t, sizeof t, "Version %s is out", u.version);
+            if (item(x, yy, w, 76, &f)) { screen = S_UPDATE; update_back = S_HOME; news_y = 0; }
+            rrect(x, yy, w, 76, 12, f ? 0x26222AE6 : 0x08080AC4); rring(x, yy, w, 76, 12, f ? 2.5f : 1.5f, AMBER);
+            text(F_HEAD, 24, x + 20, yy + 10, WHITE, t); text(F_TEXT, 15, x + 20, yy + 44, AMBER, "See what is new");
+        }
+    }
     mute_button(); hints(0, 0);
 }
 static void scr_first(void) {
@@ -767,7 +796,7 @@ static void scr_failed(void) {
     title();
     text(F_HEAD, 34, PX, 280, WHITE, "That did not work");
     y = 328 + text_wrap(F_TEXT, 18, PX, 328, 520, SOFT, note);
-    snprintf(t, sizeof t, "Details: %s/game/setup.log", data);
+    snprintf(t, sizeof t, "Details: %s/setup.log", logs);
     y += text_wrap(F_TEXT, 14, PX, y + 4, 520, SOFT, t) + 20;
     if (button(PX, y, 300, 60, 28, "Try again", 1)) { note[0] = 0; begin_setup(); }
     if (button(PX, y + 72, 300, 48, 22, "Back", 0)) { note[0] = 0; screen = S_HOME; }
@@ -777,7 +806,7 @@ static void scr_folder(void) {
     page_begin("Game folder");
     if (row("Change folder", "Choose", "The folder that has nfs3.exe, fedata and gamedata in it.", 0)) { pick_folder(S_FOLDER); if (screen != S_FOLDER) return; }
     if (row("Open folder", "Open", "Shows it in your file manager.", 0)) run_desktop("xdg-open", root);
-    if (row("Set up again", setup_ready(kit, data) ? "Ready" : "Needed", "Builds the game for this PC again. Only needed if it does not start.", 0) && !root_state) { begin_setup(); return; }
+    if (row("Set up again", setup_ready(kit, built) ? "Ready" : "Needed", "Builds the game for this PC again. Only needed if it does not start.", 0) && !root_state) { begin_setup(); return; }
     if (row("Modern Patch page", "Open", "The patch this port needs, v1.6.1, by VEG.", 0)) run_desktop("xdg-open", PATCH_URL);
     {
         float y = row_y + 14;
@@ -787,6 +816,105 @@ static void scr_folder(void) {
     }
     page_end();
 }
+static int choice_made;
+static void scr_where(void) {                      /* the very first start of an AppImage */
+    float y = 256;
+    title();
+    text(F_HEAD, 30, PX, y, WHITE, "Where should your files go?");
+    y += 40 + text_wrap(F_TEXT, 17, PX, y + 40, 470, SOFT, "Your saves, settings and the built game. You are asked only once.") + 14;
+    if (button(PX, y, 470, 66, 28, "Next to ThirdGear", 1)) choice_made = 1;
+    y += 72; y += text_wrap(F_TEXT, 15, PX + 4, y, 466, SOFT, "A folder called ThirdGear Data that you can see. Move the two together to take your game along.") + 12;
+    if (button(PX, y, 470, 52, 24, "The usual Linux folder", 0)) choice_made = 2;
+    y += 58; text_wrap(F_TEXT, 15, PX + 4, y, 466, SOFT, "Hidden in your home folder, at .local/share/ThirdGear.");
+    text(F_TEXT, 15, PX, LH - 84, SOFT, "Unofficial. Not affiliated with EA.   v" VERSION);
+    mute_button(); hints(0, 0);
+}
+static char app_path[1100];
+static int restart;
+static void scr_update(void) {
+    Update u;
+    char t[200];
+    float y = 120, h, top, bh = LH - 120 - 236;
+    update_poll(&u);
+    text(F_TITLE, 60, PX, 40, WHITE, u.state == U_LOADING || u.state == U_READY ? "Updating" : "New version");
+    snprintf(t, sizeof t, "ThirdGear %s is out. You have %s.", u.version, VERSION);
+    rrect(PX - 16, y - 4, PW + 32, bh + 60, 14, 0x08080AC4);
+    text(F_HEAD, 24, PX + 8, y + 6, AMBER, t);
+    top = y + 44;
+    { SDL_Rect c = {(int)((PX - 16) * S), (int)(top * S), (int)((PW + 32) * S), (int)((bh + 6) * S)}; SDL_SetRenderClipRect(ren, &c); }
+    h = text_wrap(F_TEXT, 16, PX + 8, top - news_y, PW - 20, SOFT, u.news[0] ? u.news : "What is new is on ThirdGear's GitHub page.");
+    SDL_SetRenderClipRect(ren, NULL);
+    news_y -= wheel * 50;
+    if (h <= bh) { if (nav & N_RIGHT && focus < 3) focus++; if (nav & N_LEFT && focus > 0) focus--; }       /* nothing to read on to: along the buttons */
+    if (nav & N_RIGHT) news_y += 90;
+    if (nav & N_LEFT) news_y -= 90;
+    news_y = SDL_clamp(news_y, 0, SDL_max(0, h - bh + 6));
+    if (h > bh) { float th = bh * bh / h; rrect(PX + PW + 4, top + (bh - th) * (news_y / (h - bh + 6)), 5, th, 2, 0xFFFFFF66); }
+    y = top + bh + 30;
+    if (u.state == U_LOADING || u.state == U_READY) {
+        rrect(PX, y, 520, 22, 11, 0xFFFFFF2E);
+        if (u.progress > 0) rrect(PX, y, SDL_max(22, 520 * u.progress), 22, 11, AMBER);
+        if (u.state == U_READY) { snprintf(t, sizeof t, "Done. Starting the new version..."); restart = 1; }
+        else if (u.mb_all > 0) snprintf(t, sizeof t, "Downloading, %.0f of %.0f MB", u.mb, u.mb_all);
+        else snprintf(t, sizeof t, "Downloading...");
+        text(F_TEXT, 17, PX, y + 30, SOFT, t);
+        if (u.state == U_LOADING && button(PX + 540, y - 12, 120, 46, 22, "Cancel", 0)) update_stop();
+    } else {
+        if (button(PX, y, 220, 60, 28, "Update now", 1)) { if (app_path[0]) update_install(app_path); else run_desktop("xdg-open", "https://github.com/ottman006/ThirdGear/releases"); }
+        if (button(PX + 236, y + 4, 150, 52, 22, "Later", 0)) { char b[30]; snprintf(b, sizeof b, "%lld", (long long)time(NULL) + 86400); conf_set(&mine, "update_later", b); nav |= N_BACK; }
+        if (button(PX + 402, y + 4, 258, 52, 22, "Skip this version", 0)) { conf_set(&mine, "skip_version", u.version); nav |= N_BACK; }
+        if (u.state == U_FAILED) text_wrap(F_BOLD, 15, PX, y + 70, PW, RED, u.error);
+    }
+    mute_button();
+    { float w; if (u.state != U_FAILED) { keycap(PX, LH - 44, use_pad ? h > bh ? "D-pad up / down" : "D-pad" : h > bh ? "Up / Down" : "Arrows", &w); text(F_TEXT, 15, PX + w + 8, LH - 40, SOFT, "Choose");
+        if (h > bh) { float x = PX + w + 90; keycap(x, LH - 44, use_pad ? "D-pad left / right" : "Left / Right", &w); text(F_TEXT, 15, x + w + 8, LH - 40, SOFT, "Read on"); } } }
+}
+/* a newer version that is to be offered: 1 */
+static int update_offer(Update *u) {
+    update_poll(u);
+    return (u->state == U_FOUND || u->state == U_FAILED) && u->version[0] && strcmp(conf_get(&mine, "skip_version", "-"), u->version)
+           && atoll(conf_get(&mine, "update_later", "0")) < (long long)time(NULL);
+}
+static void update_start(void) {
+    if (conf_int(&mine, "updates", 1) && (!getenv("TG_TEST") || getenv("TG_UPDATE_TEST"))) update_check(VERSION);
+}
+/* the first start after an update: the old version goes once this one has been on the screen for a while */
+static void update_finish(void) {
+    static Uint64 t0;
+    static int done;
+    char p[1200], b[60], o[1200];
+    FILE *f;
+    if (done) return;
+    if (!t0) t0 = SDL_GetTicks();
+    if (SDL_GetTicks() - t0 < 2500) return;
+    done = 1;
+    snprintf(p, sizeof p, "%s/updated.txt", settings);
+    if (!(f = fopen(p, "r"))) return;
+    if (!fgets(b, sizeof b, f)) b[0] = 0;
+    fclose(f);
+    b[strcspn(b, "\r\n")] = 0;
+    unlink(p);
+    if (!app_path[0]) return;
+    snprintf(o, sizeof o, "%s.old", app_path);
+    if (!strcmp(b, VERSION)) { unlink(o); snprintf(info, sizeof info, "Updated to version %s.", VERSION); }
+}
+static void do_restart(void) {
+    char p[1200], *av[2] = {app_path, NULL};
+    Update u;
+    FILE *f;
+    update_poll(&u);
+    snprintf(p, sizeof p, "%s/updated.txt", settings);
+    if ((f = fopen(p, "w"))) { fprintf(f, "%s\n", u.version); fclose(f); }
+    music_on(0, 200); SDL_Delay(600);
+    music_stop(); update_stop();
+    window_close_all();
+    setenv("HOME", home, 1);                       /* not the portable folder of the old one: the new one sets its own */
+    { static const char *const v[] = {"XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_CACHE_HOME", "APPIMAGE", "APPDIR", "ARGV0", "OWD"}; size_t i; for (i = 0; i < sizeof v / sizeof v[0]; i++) unsetenv(v[i]); }
+    if (chdir(home)) { }
+    execv(app_path, av);
+    fprintf(stderr, "ThirdGear: the new version could not be started: %s\n", strerror(errno));
+    exit(1);
+}
 static Uint64 skip_at;
 static void scr_start(void) {                      /* "Skip this launcher" is on */
     char t[100];
@@ -794,6 +922,7 @@ static void scr_start(void) {                      /* "Skip this launcher" is on
     text(F_HEAD, 34, PX, 300, WHITE, "Starting...");
     snprintf(t, sizeof t, "Press any button or key for the launcher");
     text(F_TEXT, 18, PX, 350, SOFT, t);
+    { Update u; if (update_offer(&u)) { screen = S_HOME; return; } }        /* a new version is shown, once a day at most */
     if (SDL_GetTicks() > skip_at) play = 2;
 }
 
@@ -821,6 +950,7 @@ static void window_close(void) {
     SDL_DestroyRenderer(ren); SDL_DestroyWindow(win);
     ren = NULL; win = NULL;
 }
+static void window_close_all(void) { int i; for (i = 0; i < npads; i++) SDL_CloseGamepad(pads[i]); npads = 0; window_close(); SDL_Quit(); }
 static void hints_sdl(void) {
     SDL_SetHint(SDL_HINT_JOYSTICK_HIDAPI, "1"); SDL_SetHint(SDL_HINT_JOYSTICK_HIDAPI_STEAM, "1"); SDL_SetHint(SDL_HINT_JOYSTICK_HIDAPI_STEAMDECK, "1");
     SDL_SetHint(SDL_HINT_VIDEO_ALLOW_SCREENSAVER, "1");
@@ -837,13 +967,15 @@ static void open_all(void) {
     res_list();
 }
 static void game_run(void) {
-    char lib[1200];
+    char lib[1200], log[1200];
     int st = 0, i;
     pid_t pid;
     Uint64 t0;
     int back = play == 1;
     play = 0;
-    setup_lib(lib, sizeof lib, data);
+    update_stop();
+    setup_lib(lib, sizeof lib, built);
+    snprintf(log, sizeof log, "%s/nfs3.log", logs);
     /* everything is let go of first: the game wants the controllers, the sound and the screen for itself */
     for (i = 0; i < npads; i++) SDL_CloseGamepad(pads[i]);
     npads = 0;
@@ -851,14 +983,15 @@ static void game_run(void) {
     window_close();
     SDL_Quit();
     t0 = (Uint64)time(NULL);
-    if (!(pid = fork())) { execl(game_exe, game_exe, "--data", data, "--gamelib", lib, root, (char *)NULL); _exit(127); }
+    if (!(pid = fork())) { execl(game_exe, game_exe, "--data", saves, "--settings", settings, "--log", log, "--gamelib", lib, root, (char *)NULL); _exit(127); }
     while (pid > 0 && waitpid(pid, &st, 0) < 0 && errno == EINTR) ;
     if (!back && WIFEXITED(st) && !WEXITSTATUS(st)) exit(0);
     open_all();
     conf_load(&port);                              /* the game's own menu changes some of them */
-    note[0] = 0;
+    note[0] = info[0] = 0;
+    update_start();
     if (pid < 0 || WIFSIGNALED(st) || (WEXITSTATUS(st) && (Uint64)time(NULL) - t0 < 15))
-        snprintf(note, sizeof note, "The game closed unexpectedly. Details are in nfs3.log in the saves folder.");
+        snprintf(note, sizeof note, "The game closed unexpectedly. Details are in nfs3.log in the Logs folder.");
     screen = S_HOME; focus_screen = -1; nav = 0;
     music_sync();
 }
@@ -887,20 +1020,112 @@ static void test_step(void) {
 }
 
 /* ======== ======== */
-static void find_data(void) {                      /* the same folder as the game's (src/platform/pc/main_pc.c) */
-    const char *e = getenv("TG_DATA"), *app = getenv("APPIMAGE");
-    struct passwd *pw = getpwuid(getuid());
-    char p[1200];
-    char *pref;
-    snprintf(home, sizeof home, "%s", pw && pw->pw_dir && pw->pw_dir[0] ? pw->pw_dir : getenv("HOME") ? getenv("HOME") : "/");
-    if (e) { snprintf(data, sizeof data, "%s", e); mkdir(data, 0755); return; }
-    if (app && (snprintf(p, sizeof p, "%s.home", app), is_dir(p))) {
-        static const char *const sub[] = {"/.local", "/share", "/NFS3"};
-        int i;
-        for (i = 0; i < 3; i++) { strcat(p, sub[i]); mkdir(p, 0755); }
-        if (!access(p, W_OK)) { snprintf(data, sizeof data, "%s", p); return; }
+/* Where everything is kept. Beside the AppImage in a folder that can be seen, "ThirdGear Data", or in the
+ * usual place of Linux programs, ~/.local/share/ThirdGear. What exists already decides; else the player is
+ * asked once. Versions up to 1.1 had it all in one NFS3 folder, hidden in portable use: it is copied over. */
+static char beside[1100], usual[1100];
+static int copy_file(const char *a, const char *b) {
+    char buf[65536];
+    size_t n;
+    struct stat s;
+    int ok = 1;
+    FILE *f = fopen(a, "rb"), *o = f ? fopen(b, "wb") : NULL;
+    if (!o) { if (f) fclose(f); return 0; }
+    while ((n = fread(buf, 1, sizeof buf, f))) if (fwrite(buf, 1, n, o) != n) { ok = 0; break; }
+    if (ferror(f)) ok = 0;
+    fclose(f);
+    if (fclose(o)) ok = 0;
+    if (ok && !stat(a, &s)) { struct timespec t[2] = {s.st_atim, s.st_mtim}; utimensat(AT_FDCWD, b, t, 0); }
+    return ok;
+}
+static int copy_tree(const char *a, const char *b) {
+    char p[2400], q[2400];
+    struct dirent *e;
+    int ok = 1;
+    DIR *d = opendir(a);
+    if (!d) return 0;
+    mkdir(b, 0755);
+    while (ok && (e = readdir(d))) {
+        if (!strcmp(e->d_name, ".") || !strcmp(e->d_name, "..")) continue;
+        if (snprintf(p, sizeof p, "%s/%s", a, e->d_name) >= (int)sizeof p || snprintf(q, sizeof q, "%s/%s", b, e->d_name) >= (int)sizeof q) { ok = 0; break; }
+        ok = is_dir(p) ? copy_tree(p, q) : is_file(p) ? copy_file(p, q) : 1;
     }
-    if ((pref = SDL_GetPrefPath(NULL, "NFS3"))) { snprintf(data, sizeof data, "%s", pref); SDL_free(pref); if (strlen(data) > 1 && data[strlen(data) - 1] == '/') data[strlen(data) - 1] = 0; }
+    closedir(d);
+    return ok;
+}
+static void parts_of(const char *b) {
+    snprintf(base, sizeof base, "%s", b);
+    snprintf(saves, sizeof saves, "%s/Saves", base); snprintf(settings, sizeof settings, "%s/Settings", base);
+    snprintf(built, sizeof built, "%s/Built Game", base); snprintf(logs, sizeof logs, "%s/Logs", base);
+}
+static int old_data(const char *d) { char p[1400]; snprintf(p, sizeof p, "%s/port.txt", d); if (is_file(p)) return 1; snprintf(p, sizeof p, "%s/gamefolder.txt", d); return is_file(p); }
+/* makes the folder, whole or not at all: the copy of an old one is complete before it takes its name */
+static int make_data(const char *to, const char *old) {
+    static const char *const set[] = {"port.txt", "launcher.txt", "gamefolder.txt", "online.txt"};
+    char t[1300], p[2400], q[2400];
+    struct dirent *e;
+    DIR *d;
+    int ok = 1;
+    size_t i;
+    snprintf(t, sizeof t, "%s", to); parent_of(t); mkdir(t, 0755);
+    snprintf(t, sizeof t, "%s (copying)", to);
+    for (i = 1; is_dir(t) && i < 50; i++) snprintf(t, sizeof t, "%s (copying %d)", to, (int)i + 1);      /* one left from a broken start stays as it is */
+    if (mkdir(t, 0755)) return 0;
+    parts_of(t);
+    if (mkdir(saves, 0755) || mkdir(settings, 0755) || mkdir(built, 0755) || mkdir(logs, 0755)) return 0;
+    if (old && (d = opendir(old))) {
+        while (ok && (e = readdir(d))) {
+            const char *n = e->d_name;
+            if (!strcmp(n, ".") || !strcmp(n, "..") || !strcmp(n, "nfs3.log")) continue;
+            snprintf(p, sizeof p, "%s/%s", old, n);
+            if (!strcmp(n, "game") && is_dir(p)) {
+                snprintf(p, sizeof p, "%s/game/gamelib.so", old); snprintf(q, sizeof q, "%s/gamelib.so", built);
+                if (is_file(p) && copy_file(p, q)) { snprintf(p, sizeof p, "%s/game/setup.txt", old); snprintf(q, sizeof q, "%s/setup.txt", built); copy_file(p, q); }
+                continue;                                  /* could it not be copied, it is only built again */
+            }
+            for (i = 0; i < 4 && strcmp(n, set[i]); i++) ;
+            snprintf(q, sizeof q, "%s/%s", i < 4 ? settings : saves, n);
+            ok = is_dir(p) ? copy_tree(p, q) : is_file(p) ? copy_file(p, q) : 1;
+        }
+        closedir(d);
+    }
+    if (!ok || rename(t, to)) return 0;
+    parts_of(to);
+    if (old) snprintf(info, sizeof info, "Your saves and settings were copied to %s. The old folder is not needed any more.", to == beside ? "the ThirdGear Data folder next to ThirdGear" : "ThirdGear's own folder");
+    return 1;
+}
+/* 1: found or made; 0: the player is to choose; -1: nowhere to write */
+static int find_data(void) {
+    const char *e = getenv("TG_DATA"), *app = getenv("APPIMAGE"), *xdg;
+    struct passwd *pw = getpwuid(getuid());
+    char hid[1400], oldu[1200], dir[1100], p[1400];
+    int can = 0, portable = 0;
+    snprintf(home, sizeof home, "%s", pw && pw->pw_dir && pw->pw_dir[0] ? pw->pw_dir : getenv("HOME") ? getenv("HOME") : "/");
+    if (e) { if (is_dir(e)) { parts_of(e); return 1; } snprintf(beside, sizeof beside, "%s", e); return make_data(beside, NULL) ? 1 : -1; }
+    xdg = app ? NULL : getenv("XDG_DATA_HOME");
+    if (xdg && xdg[0] == '/') { snprintf(usual, sizeof usual, "%s/ThirdGear", xdg); snprintf(oldu, sizeof oldu, "%s/NFS3", xdg); }
+    else { snprintf(usual, sizeof usual, "%s/.local/share/ThirdGear", home); snprintf(oldu, sizeof oldu, "%s/.local/share/NFS3", home); }
+    hid[0] = 0;
+    if (app) {
+        snprintf(dir, sizeof dir, "%s", app); parent_of(dir);
+        snprintf(beside, sizeof beside, "%s/ThirdGear Data", dir);
+        can = !access(dir, W_OK);
+        snprintf(p, sizeof p, "%s.home", app);
+        portable = is_dir(p);
+        snprintf(hid, sizeof hid, "%s.home/.local/share/NFS3", app);
+        if (is_dir(beside) && !access(beside, W_OK)) { parts_of(beside); goto found; }
+        if (can && portable) return make_data(beside, old_data(hid) ? hid : NULL) ? 1 : -1;
+    }
+    if (is_dir(usual)) { parts_of(usual); goto found; }
+    if (old_data(oldu) || !can) {
+        snprintf(p, sizeof p, "%s", usual); parent_of(p);                       /* ~/.local/share may not be there yet */
+        { char g[1400]; snprintf(g, sizeof g, "%s", p); parent_of(g); mkdir(g, 0755); mkdir(p, 0755); }
+        return make_data(usual, old_data(oldu) ? oldu : NULL) ? 1 : -1;
+    }
+    return 0;
+found:
+    mkdir(saves, 0755); mkdir(settings, 0755); mkdir(built, 0755); mkdir(logs, 0755);
+    return access(settings, W_OK) ? -1 : 1;
 }
 
 static void stick_nav(void) {                      /* stick and d-pad, repeating while held */
@@ -923,6 +1148,16 @@ static void stick_nav(void) {                      /* stick and d-pad, repeating
     was = d;
 }
 
+static void first_screen(void) {
+    folder_load();
+    music_sync();
+    update_start();
+    if (root_state) { screen = S_FIRST; if (root[0]) snprintf(note, sizeof note, "%s", root_state == 2 ? "Your game folder is not where it was. Is its drive connected? Choose it again, or start ThirdGear again once it is there." : state_text(root_state)); }
+    else if (!setup_ready(kit, built)) begin_setup();
+    else if (conf_int(&mine, "skip", 0)) { screen = S_START; skip_at = SDL_GetTicks() + 1800; }
+    else screen = S_HOME;
+}
+
 int main(int argc, char **argv) {
     int i, w, h, lastpx = 0;
     char *b;
@@ -933,21 +1168,17 @@ int main(int argc, char **argv) {
     if (getenv("TG_KIT")) snprintf(kit, sizeof kit, "%s", getenv("TG_KIT"));
     if (getenv("TG_GAME")) snprintf(game_exe, sizeof game_exe, "%s", getenv("TG_GAME"));
     for (i = 1; i < argc; i++) if (!strcmp(argv[i], "--version")) { puts("ThirdGear " VERSION); return 0; }
-    find_data();
-    if (!data[0] || access(data, W_OK)) {
-        SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR, "ThirdGear", "ThirdGear cannot write its settings and saves in your home folder.", NULL);
+    if (getenv("APPIMAGE") && is_file(getenv("APPIMAGE"))) { char *r_ = realpath(getenv("APPIMAGE"), NULL); snprintf(app_path, sizeof app_path, "%s", r_ ? r_ : getenv("APPIMAGE")); free(r_); }
+    i = find_data();
+    if (i < 0) {
+        SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR, "ThirdGear", "ThirdGear cannot write its settings and saves. Is the drive full, or is this folder read-only?", NULL);
         return 1;
     }
     if (!ui_init(assets)) { SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR, "ThirdGear", "This copy of ThirdGear is incomplete. Please download it again.", NULL); return 1; }
     test_p = getenv("TG_TEST");
-    conf_load(&mine);
-    ensure_port();
+    if (i) { conf_load(&mine); ensure_port(); }
     open_all();
-    folder_load();
-    music_sync();
-    if (root_state) { screen = S_FIRST; if (root[0]) snprintf(note, sizeof note, "%s", root_state == 2 ? "Your game folder is not where it was. Is its drive connected? Choose it again, or start ThirdGear again once it is there." : state_text(root_state)); }
-    else if (!setup_ready(kit, data)) begin_setup();
-    else if (conf_int(&mine, "skip", 0)) { screen = S_START; skip_at = SDL_GetTicks() + 1800; }
+    if (i) first_screen(); else screen = S_WHERE;
 
     while (!quit) {
         SDL_Event e;
@@ -1011,16 +1242,28 @@ int main(int argc, char **argv) {
             switch (s) {
             case S_HOME: scr_home(); break; case S_FIRST: scr_first(); break; case S_BROWSE: scr_browse(); break; case S_SETUP: scr_setup(); break;
             case S_FAILED: scr_failed(); break; case S_GFX: scr_gfx(); break; case S_CTRL: scr_ctrl(); break; case S_TEST: scr_test(); break;
-            case S_FOLDER: scr_folder(); break; case S_MUSIC: scr_music(); break; case S_START: scr_start(); break;
+            case S_FOLDER: scr_folder(); break; case S_MUSIC: scr_music(); break; case S_START: scr_start(); break; case S_WHERE: scr_where(); break; case S_UPDATE: scr_update(); break;
             }
             if (s == screen && nav & N_BACK) {
                 if (s == S_GFX || s == S_CTRL || s == S_FOLDER) { screen = S_HOME; note[0] = 0; }
                 else if (s == S_MUSIC) { screen = S_GFX; note[0] = 0; }
+                else if (s == S_UPDATE) { Update u; update_poll(&u); if (u.state != U_LOADING && u.state != U_READY) { screen = update_back; news_y = 0; } }
             }
         }
         SDL_SetRenderClipRect(ren, NULL);
         if (test_p) test_step();
         SDL_RenderPresent(ren);
+        if (screen == S_HOME) update_finish();
+        if (restart) do_restart();
+        if (choice_made) {
+            int k = choice_made;
+            choice_made = 0;
+            if (k == 2) { char p[1200]; snprintf(p, sizeof p, "%s", usual); parent_of(p); { char g[1200]; snprintf(g, sizeof g, "%s", p); parent_of(g); mkdir(g, 0755); mkdir(p, 0755); } }
+            if (!make_data(k == 1 ? beside : usual, NULL)) { SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR, "ThirdGear", "The folder could not be made. Is the drive full?", win); quit = 1; continue; }
+            { int was = muted; conf_load(&mine); if (was) conf_seti(&mine, "mute", 1); }
+            ensure_port();
+            first_screen();
+        }
         if (play) {                                /* the song fades out first */
             Uint64 t = SDL_GetTicks();
             music_on(0, 450);
@@ -1037,7 +1280,7 @@ int main(int argc, char **argv) {
         }
         if (SDL_GetWindowFlags(win) & (SDL_WINDOW_MINIMIZED | SDL_WINDOW_OCCLUDED)) SDL_Delay(100);
     }
-    setup_cancel();
+    setup_cancel(); update_stop();
     music_on(0, 150); { Uint64 t = SDL_GetTicks(); while (!music_silent() && SDL_GetTicks() - t < 300) SDL_Delay(10); }
     music_stop();
     window_close();

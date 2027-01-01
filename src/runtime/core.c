@@ -15,6 +15,7 @@ uint32_t g_arena_size = GUEST_ARENA_DEFAULT;
 const X86Module *g_module;
 char g_host_root[1024];
 char g_user_root[1024];
+char g_cfg_root[1024];
 char g_guest_cwd[260] = GUEST_ROOT;
 int g_log_api;
 const char *volatile rt_waiting;
@@ -764,7 +765,7 @@ static void cfg_load(void) {
     FILE *f;
     long n;
     g_ncfg = 0;
-    snprintf(path, sizeof path, "%s/port.txt", g_user_root[0] ? g_user_root : g_host_root);
+    snprintf(path, sizeof path, "%s/port.txt", g_cfg_root[0] ? g_cfg_root : g_user_root[0] ? g_user_root : g_host_root);
     if (!(f = fopen(path, "rb"))) {
         if ((f = fopen(path, "wb"))) { fwrite(g_cfg_default, 1, sizeof g_cfg_default - 1, f); fclose(f); }
         cfg_parse(g_cfg_default);
@@ -806,7 +807,7 @@ void rt_cfg_save(const char *key, const char *val) {
     for (i = g_ncfg - 1; i >= 0 && strcmp(g_cfg[i].key, key); i--) {}
     if (i < 0 && g_ncfg < 32) { i = g_ncfg++; snprintf(g_cfg[i].key, sizeof g_cfg[0].key, "%s", key); }
     if (i >= 0) snprintf(g_cfg[i].val, sizeof g_cfg[0].val, "%s", val);
-    snprintf(path, sizeof path, "%s/port.txt", g_user_root[0] ? g_user_root : g_host_root);
+    snprintf(path, sizeof path, "%s/port.txt", g_cfg_root[0] ? g_cfg_root : g_user_root[0] ? g_user_root : g_host_root);
     if (!(buf = (char *)malloc(65536 + 1))) return;
     if ((f = fopen(path, "rb"))) {
         n = fread(buf, 1, 65536, f);

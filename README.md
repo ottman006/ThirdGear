@@ -22,6 +22,8 @@ executable, start it, choose your game folder, and press Play once it has set it
 - Controllers through SDL3, with rumble, and the back buttons of the Steam Controller, Steam Deck, Xbox Elite and
   DualSense Edge. Steering wheels with force feedback.
 - Widescreen, any resolution, edge smoothing, sharper roads, FPS counter.
+- Tells you when there is a new version and updates itself, only when you say so.
+- Keeps everything in one folder that you can see, next to the AppImage, or in the usual Linux place.
 - Split screen, LAN and TCP/IP play, as in the original.
 
 LAN and TCP/IP play have not been tried on Linux yet. Reports are welcome in Issues.

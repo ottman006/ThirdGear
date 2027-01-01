@@ -1,4 +1,21 @@
-ThirdGear, version 1.1 (based on Buyukcaglar/NFS3 v1.4.1)
+ThirdGear, version 1.2
+
+New
+- Updates: when the launcher opens it asks GitHub whether there is a newer version. If there is, it
+  shows what is new and you choose: update now, later, or skip that version. The download is checked,
+  takes the old one's place and name, and starts by itself. The old version is kept until the new
+  one has started. It never updates without asking, and it can be switched off.
+- Your files are in a folder that you can see: "ThirdGear Data", next to the AppImage, with Saves,
+  Settings, Built Game and Logs in it. Move the two together and your game comes along.
+- The first start asks whether you want that or the usual Linux folder in your home.
+
+Changed
+- Files from 1.0 and 1.1 are copied over by themselves. The old folders are not touched.
+- A portable .home folder is not needed any more.
+- The cars on the launcher's picture carry no badges.
+
+
+ThirdGear, version 1.1 (not published, based on Buyukcaglar/NFS3 v1.4.1)
 
 New
 - New name and icon: ThirdGear.

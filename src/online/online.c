@@ -69,7 +69,7 @@ static void load_config(void) {
     snprintf(g_cfg.name, sizeof g_cfg.name, "%s player", platform_name());
     snprintf(g_cfg.room, sizeof g_cfg.room, "auto");
     snprintf(g_cfg.server, sizeof g_cfg.server, "nfs3.xyz");
-    snprintf(path, sizeof path, "%s/online.txt", g_user_root[0] ? g_user_root : g_host_root);
+    snprintf(path, sizeof path, "%s/online.txt", g_cfg_root[0] ? g_cfg_root : g_user_root[0] ? g_user_root : g_host_root);
     if (!(f = fopen(path, "r"))) return;
     while (fgets(line, sizeof line, f)) {
         char *v = strchr(line, '='), *e;

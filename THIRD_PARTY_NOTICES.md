@@ -93,7 +93,7 @@ Their licence texts are in `usr/share/doc/thirdgear/licenses/` in the AppImage a
 | [NFS3 native port](https://github.com/Buyukcaglar/NFS3) 1.4.1, Onur Buyukcaglar | what ThirdGear is built on | MIT |
 | [SDL](https://github.com/libsdl-org/SDL) 3.4.22 | window, controllers, sound | zlib |
 | [libepoxy](https://github.com/anholt/libepoxy) 1.5.10 | OpenGL | MIT |
-| [mbedTLS](https://github.com/Mbed-TLS/mbedtls) 3.6.8 | secure connections | Apache 2.0 |
+| [mbedTLS](https://github.com/Mbed-TLS/mbedtls) 3.6.8 | secure connections, for the update check too | Apache 2.0 |
 | [Zig](https://ziglang.org) 0.13.0, with Clang and LLD from [LLVM](https://llvm.org) 18 | builds the game on the player's PC | MIT; Apache 2.0 with LLVM exceptions |
 | [Python](https://python.org) 3.13 | runs the translator | PSF |
 | [capstone](https://www.capstone-engine.org) 5 | the translator's disassembler | BSD |

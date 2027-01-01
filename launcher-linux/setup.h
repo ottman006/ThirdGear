@@ -8,7 +8,7 @@ typedef struct SetupState {
     char stage[120], error[400];
 } SetupState;
 int  setup_ready(const char *kit, const char *data);                         /* 1 when nothing is to be done */
-void setup_begin(const char *kit, const char *data, const char *exe);
+void setup_begin(const char *kit, const char *data, const char *log, const char *exe);
 void setup_poll(SetupState *out);
 void setup_cancel(void);
 void setup_lib(char *out, size_t n, const char *data);
