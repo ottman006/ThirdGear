@@ -38,7 +38,7 @@
 #define GREEN 0x8EE28AFFu
 #define PATCH_URL "https://veg.by/en/projects/nfs3/"
 
-enum { S_HOME, S_FIRST, S_BROWSE, S_SETUP, S_FAILED, S_GFX, S_CTRL, S_TEST, S_FOLDER, S_MUSIC, S_START, S_WHERE, S_UPDATE, S_MEET, S_ENTRY };
+enum { S_HOME, S_FIRST, S_BROWSE, S_SETUP, S_FAILED, S_GFX, S_CTRL, S_TEST, S_FOLDER, S_MUSIC, S_START, S_WHERE, S_UPDATE, S_MEET, S_ENTRY, S_CHEATS };
 static int screen = S_HOME, screen_after_browse;
 
 static char here[1024], assets[1100], kit[1100], game_exe[1100], self[1100];
@@ -880,8 +880,8 @@ static void scr_home(void) {
     if (button(PX, y + 133, 400, 48, 24, "Graphics and sound", 0)) screen = S_GFX;
     if (button(PX, y + 188, 400, 48, 24, "Controllers", 0)) screen = S_CTRL;
     if (button(PX, y + 243, 196, 48, 24, "Game folder", 0)) screen = S_FOLDER;
-    { int on = conf_int(&port, "unlock_all", 0) != 0;
-      if (button(PX + 204, y + 243, 196, 48, 20, on ? "Unlock all: On" : "Unlock all: Off", 0)) conf_set(&port, "unlock_all", on ? "0" : "1"); }
+    if (button(PX + 204, y + 243, 196, 48, 24, "Cheats", 0)) screen = S_CHEATS;
+    if (conf_int(&port, "unlock_all", 0)) text_r(F_BOLD, 15, PX + 384, y + 258, GREEN, "1 on");
     if (button(PX, y + 298, 400, 42, 22, "Quit", 0)) quit = 1;
     footer(note[0] ? note : info[0] ? info : "Game found, Modern Patch v1.6.1", note[0] ? RED : info[0] ? GREEN : WHITE);
     {
@@ -957,6 +957,19 @@ static void scr_folder(void) {
         y += 26 + text_wrap(F_TEXT, 16, PX + 18, y + 26, PW - 40, SOFT, root) + 8;
         if (note[0]) text_wrap(F_TEXT, 16, PX + 18, y, PW - 40, RED, note);
     }
+    page_end();
+}
+static void scr_cheats(void) {
+    static const char *const what[][2] = {{"Cars", "El Ni\xC3\xB1o, Mercedes CLK-GTR, Jaguar XJR-15"}, {"Pursuit cars", "Diablo SV, El Ni\xC3\xB1o"}, {"Track", "Empire City"}};
+    float y; int i;
+    page_begin("Cheats");
+    CHOICE(&port, "Unlock all cars and tracks", "unlock_all", "0", "Left or right switches it. It counts from the next start of the game.", ONOFF);
+    y = row_y + 14;
+    text(F_BOLD, 16, PX + 18, y, AMBER, "What this opens"); y += 28;
+    for (i = 0; i < 3; i++) { text(F_BOLD, 16, PX + 18, y, WHITE, what[i][0]); text(F_TEXT, 16, PX + 140, y, SOFT, what[i][1]); y += 26; }
+    y += 14;
+    text(F_BOLD, 16, PX + 18, y, AMBER, "Your saves"); y += 28;
+    text_wrap(F_TEXT, 16, PX + 18, y, PW - 40, SOFT, "They keep only what you really won. Turn this off and the rest locks again. Anything you win while it is on still counts.");
     page_end();
 }
 static int choice_made;
@@ -1402,11 +1415,11 @@ int main(int argc, char **argv) {
             switch (s) {
             case S_HOME: scr_home(); break; case S_FIRST: scr_first(); break; case S_BROWSE: scr_browse(); break; case S_SETUP: scr_setup(); break;
             case S_FAILED: scr_failed(); break; case S_GFX: scr_gfx(); break; case S_CTRL: scr_ctrl(); break; case S_TEST: scr_test(); break;
-            case S_FOLDER: scr_folder(); break; case S_MUSIC: scr_music(); break; case S_START: scr_start(); break; case S_WHERE: scr_where(); break; case S_UPDATE: scr_update(); break; case S_MEET: scr_meet(); break; case S_ENTRY: scr_entry(); break;
+            case S_FOLDER: scr_folder(); break; case S_MUSIC: scr_music(); break; case S_START: scr_start(); break; case S_WHERE: scr_where(); break; case S_UPDATE: scr_update(); break; case S_MEET: scr_meet(); break; case S_ENTRY: scr_entry(); break; case S_CHEATS: scr_cheats(); break;
             }
             if (s == screen && nav & N_BACK) {
                 if (s == S_ENTRY) entry_close(0);
-                else if (s == S_GFX || s == S_CTRL || s == S_FOLDER || s == S_MEET) { screen = S_HOME; note[0] = 0; }
+                else if (s == S_GFX || s == S_CTRL || s == S_FOLDER || s == S_MEET || s == S_CHEATS) { screen = S_HOME; note[0] = 0; }
                 else if (s == S_MUSIC) { screen = S_GFX; note[0] = 0; }
                 else if (s == S_UPDATE) { Update u; update_poll(&u); if (u.state != U_LOADING && u.state != U_READY) { screen = update_back; news_y = 0; } }
             }

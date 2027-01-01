@@ -1,3 +1,11 @@
+ThirdGear, version 1.5.1
+
+Changed
+- "Unlock all" has moved from the launcher's first screen to a Cheats page, which says what it
+  opens: El Nino, the Mercedes CLK-GTR, the Jaguar XJR-15, the two pursuit cars (Diablo SV and
+  El Nino) and Empire City. It works as before, and the game itself is the same as in 1.5.
+
+
 ThirdGear, version 1.5
 
 New
