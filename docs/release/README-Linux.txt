@@ -1,4 +1,4 @@
-ThirdGear 1.2
+ThirdGear 1.3
 A native Linux port for your own copy of Need for Speed III: Hot Pursuit.
 Unofficial. Not affiliated with EA. Free.
 
@@ -35,8 +35,17 @@ IN THE GAME
   Alt+Enter full screen        F11 FPS counter
 
 PLAYING TOGETHER
-  LAN (IPX) and TCP/IP in the game's Connect Players menu. The nfs3.xyz lobby is off: it is
-  for its own web page only.
+  Every PC needs ThirdGear, the same version, and its own copy of the game.
+  1. The launcher's Multiplayer screen shows who else is there.
+  2. Everybody starts the game and chooses Connect Players, then LAN and friends.
+  3. One creates a game (Peer-to-Peer for two players, Client-Server for up to eight). It shows
+     up in the others' list by itself; they join it and press Ready to Race.
+  Over the internet: put both PCs on one Tailscale network (tailscale.com). ThirdGear finds them
+  there. For another VPN, save the friend's address under Multiplayer, Add a friend.
+  Nobody found? Allow UDP ports 21799 to 21815 in the firewall of both PCs.
+  While the launcher or the game runs, ThirdGear tells the PCs on your network the name you chose,
+  your version, and whether you are in the game. "Others can find you" turns that off.
+  The nfs3.xyz lobby is off: it is for its own web page only.
 
 YOUR FILES
   The first start asks where they should go:

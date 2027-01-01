@@ -37,6 +37,8 @@ typedef int socklen_t_;
 #include <unistd.h>
 #if defined(__linux__)
 #include <fcntl.h>
+#include <ifaddrs.h>
+#include <net/if.h>
 #include <netinet/tcp.h>
 #include <signal.h>
 #else
@@ -158,6 +160,23 @@ int pn_bind(int s, uint32_t ip, uint16_t port, int reuse) {
 }
 
 int pn_broadcast(int s) { int one = 1; return setsockopt(s, SOL_SOCKET, SO_BROADCAST, (const char *)&one, sizeof one) == 0 ? 0 : fail(); }
+
+int pn_nets(uint32_t *ip, uint32_t *mask, int max) {
+    int n = 0;
+#if defined(__linux__)
+    struct ifaddrs *a = NULL, *i;
+    if (loopback() || getifaddrs(&a)) return 0;
+    for (i = a; i && n < max; i = i->ifa_next) {
+        if (!i->ifa_addr || i->ifa_addr->sa_family != AF_INET || !i->ifa_netmask || !(i->ifa_flags & IFF_UP) || (i->ifa_flags & IFF_LOOPBACK)) continue;
+        ip[n] = ntohl(((struct sockaddr_in *)(void *)i->ifa_addr)->sin_addr.s_addr);
+        mask[n++] = i->ifa_flags & IFF_BROADCAST ? ntohl(((struct sockaddr_in *)(void *)i->ifa_netmask)->sin_addr.s_addr) : 0xFFFFFFFFu;     /* a tunnel: nobody to call out to */
+    }
+    freeifaddrs(a);
+#else
+    (void)ip; (void)mask; (void)max;
+#endif
+    return n;
+}
 
 int pn_nodelay(int s) { int one = 1; return setsockopt(s, IPPROTO_TCP, TCP_NODELAY, (const char *)&one, sizeof one) == 0 ? 0 : fail(); }
 

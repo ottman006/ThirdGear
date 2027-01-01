@@ -6,7 +6,7 @@ run-name: ${{ github.event_name == 'workflow_dispatch' && format('Release {0}', 
 
 on:
   push:
-    branches: [main]
+    branches: [main, 'v*']
     paths-ignore: ['**.md']
   pull_request:
     paths-ignore: ['**.md']

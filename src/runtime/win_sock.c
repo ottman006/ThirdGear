@@ -137,6 +137,72 @@ static void ipx_from_relay(const uint8_t *src, const uint8_t *p, int n) {   /* [
     ipx_deliver(src, (uint16_t)(p[2] << 8 | p[3]), (uint16_t)(p[0] << 8 | p[1]), p + 4, n - 4);
 }
 
+#if defined(NFS3_GAMELIB)
+/* ThirdGear: calls go out on every network this PC is on, not only the main one, and to the PCs in the
+ * launcher's list (--peers: friends and Tailscale, which carry no broadcasts), one address a line. */
+#define MAXPEER 64
+static uint32_t g_peer[MAXPEER];
+static int g_npeer;
+void ipx_peers(const char *file) {
+    char l[64];
+    unsigned a, b, c, d;
+    FILE *f = fopen(file, "r");
+    while (f && g_npeer < MAXPEER && fgets(l, sizeof l, f))
+        if (sscanf(l, "%u.%u.%u.%u", &a, &b, &c, &d) == 4 && a < 224 && b < 256 && c < 256 && d < 256) g_peer[g_npeer++] = a << 24 | b << 16 | c << 8 | d;
+    if (f) fclose(f);
+}
+static uint32_t g_nip[16], g_nmask[16];
+static int g_nnet;
+static void nets_look(void) {
+    static uint32_t t;
+    static int was = -1;
+    uint32_t now = plat_ticks_ms();
+    if (was >= 0 && now - t < 5000) return;
+    t = now;
+    g_nnet = pn_nets(g_nip, g_nmask, 16);
+    if (g_nnet != was) { was = g_nnet; rt_log("ipx: calling on %d networks and to %d listed PCs", g_nnet, g_npeer); }
+}
+static void call_all(const uint8_t *b, int n) {
+    int i, k, p, sent = 0;
+    nets_look();
+    for (i = 0; i < g_nnet; i++) {
+        uint32_t to = g_nip[i] | ~g_nmask[i];
+        if (g_nmask[i] >= 0xFFFFFFFEu) continue;
+        for (k = 0; k < i && (g_nip[k] | ~g_nmask[k]) != to; k++) ;
+        if (k < i) continue;                             /* cable and Wi-Fi on the same network: once */
+        for (p = 0; p < IPX_PORTS; p++) pn_sendto(g_link, b, n, to, (uint16_t)(IPX_PORT0 + p));
+        sent = 1;
+    }
+    if (!sent) for (p = 0; p < IPX_PORTS; p++) pn_sendto(g_link, b, n, 0xFFFFFFFFu, (uint16_t)(IPX_PORT0 + p));
+    for (i = 0; i < g_npeer; i++) {
+        for (k = 0; k < g_nnet; k++) if (g_peer[i] == g_nip[k] || (g_nmask[k] < 0xFFFFFFFEu && ((g_peer[i] ^ g_nip[k]) & g_nmask[k]) == 0)) break;
+        if (k < g_nnet) continue;                        /* this PC, or one that has heard it already */
+        for (p = 0; p < 4; p++) pn_sendto(g_link, b, n, g_peer[i], (uint16_t)(IPX_PORT0 + p));
+    }
+}
+/* The same call can arrive over two networks. The copy that comes from another address of the same PC is
+ * dropped; one that the sender said twice itself is not. */
+static int heard_twice(const uint8_t *b, int n, uint32_t ip) {
+    static struct { uint32_t h, ip, t; } last[32];
+    static int at;
+    uint32_t h = 2166136261u, now = plat_ticks_ms();
+    int i;
+    for (i = 6; i < n; i++) h = (h ^ b[i]) * 16777619u;
+    for (i = 0; i < 32; i++) if (last[i].h == h && last[i].ip != ip && last[i].ip && now - last[i].t < 300) return 1;
+    last[at].h = h; last[at].ip = ip; last[at].t = now; at = (at + 1) % 32;
+    return 0;
+}
+/* Behind two home routers two PCs can have the same address, and then take each other for themselves. With PCs
+ * from elsewhere in the list the Tailscale address is this PC's name, which nobody else has. */
+static uint32_t own_ip(uint32_t ip) {
+    int i;
+    if (!g_npeer) return ip;
+    nets_look();
+    for (i = 0; i < g_nnet; i++) if ((g_nip[i] & 0xFFC00000u) == 0x64400000u) return g_nip[i];
+    return ip;
+}
+#endif
+
 static int ipx_link_open(Cpu *c) {
     int p;
     uint32_t ip;
@@ -170,6 +236,9 @@ static int ipx_link_open(Cpu *c) {
     } else {
         ip = pn_local_ip();
         if (!ip) ip = 0x7F000001u;
+#if defined(NFS3_GAMELIB)
+        ip = own_ip(ip);
+#endif
         g_node[0] = (uint8_t)(ip >> 24); g_node[1] = (uint8_t)(ip >> 16); g_node[2] = (uint8_t)(ip >> 8); g_node[3] = (uint8_t)ip;
         g_node[4] = (uint8_t)((IPX_PORT0 + p) >> 8); g_node[5] = (uint8_t)(IPX_PORT0 + p);
     }
@@ -194,8 +263,13 @@ static void ipx_link_send(const uint8_t *dnode, uint16_t dsock, uint16_t ssock, 
         pn_adhoc_send(dnode, b, IPX_HDR + n);
     } else if (is_bcast(dnode)) {
         int p;
+#if defined(NFS3_GAMELIB)
+        (void)p;
+        if (!g_no_lan) call_all(b, IPX_HDR + n);
+#else
         if (!g_no_lan)
             for (p = 0; p < IPX_PORTS; p++) pn_sendto(g_link, b, IPX_HDR + n, 0xFFFFFFFFu, (uint16_t)(IPX_PORT0 + p));
+#endif
         if (g_online) {                  /* the relay fans out to each member not on our LAN */
             uint8_t ids[16][6];
             int i, m = online_peer_list(ids, 16);
@@ -253,6 +327,9 @@ static void ipx_pump(void) {
         if (g_no_lan) continue;
         if (n < IPX_HDR || memcmp(b, "N3IX", 4) || b[4] != 1 || n - IPX_HDR > IPX_MAX) continue;
         if (!memcmp(b + 14, g_node, 6)) continue;            /* our own broadcast */
+#if defined(NFS3_GAMELIB)
+        if (is_bcast(b + 6) && heard_twice(b, n, ip)) continue;
+#endif
         lan_learn(b + 14, ip, port);
         if (!is_bcast(b + 6) && memcmp(b + 6, g_node, 6)) continue;
         ipx_deliver(b + 14, (uint16_t)(b[20] << 8 | b[21]), (uint16_t)(b[12] << 8 | b[13]), b + IPX_HDR, n - IPX_HDR);

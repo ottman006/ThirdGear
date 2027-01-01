@@ -186,6 +186,9 @@ int rt_host_path(const char *guest, char *out, size_t outsz) {
         full[rl] = save;
     }
     if (full[rl] && full[rl] != '\\') return 0;
+#if defined(NFS3_GAMELIB)
+    { int menu_overlay(const char *rel, char *out, size_t size); if (menu_overlay(full + rl, out, outsz)) return 1; }
+#endif
     if (g_user_root[0] && user_file(full + rl)) {
         static int seeded;
         if (!seeded) { seeded = 1; user_seed(); }

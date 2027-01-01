@@ -24,6 +24,7 @@
 #include "music.h"
 #include "setup.h"
 #include "update.h"
+#include "meet.h"
 
 #ifndef TG_VERSION
 #define TG_VERSION "dev"
@@ -37,7 +38,7 @@
 #define GREEN 0x8EE28AFFu
 #define PATCH_URL "https://veg.by/en/projects/nfs3/"
 
-enum { S_HOME, S_FIRST, S_BROWSE, S_SETUP, S_FAILED, S_GFX, S_CTRL, S_TEST, S_FOLDER, S_MUSIC, S_START, S_WHERE, S_UPDATE };
+enum { S_HOME, S_FIRST, S_BROWSE, S_SETUP, S_FAILED, S_GFX, S_CTRL, S_TEST, S_FOLDER, S_MUSIC, S_START, S_WHERE, S_UPDATE, S_MEET, S_ENTRY };
 static int screen = S_HOME, screen_after_browse;
 
 static char here[1024], assets[1100], kit[1100], game_exe[1100], self[1100];
@@ -728,18 +729,152 @@ static void footer(const char *a, Uint32 c) {
     text(F_TEXT, 15, PX, LH - 84, SOFT, "Unofficial. Not affiliated with EA.   v" VERSION);
 }
 static int play;
+
+/* ======== multiplayer ======== */
+#define NFRIEND 8
+static const char *friend_key(int i) { static char k[NFRIEND][12]; snprintf(k[i], sizeof k[i], "friend%d", i + 1); return k[i]; }
+static void meet_sync(void) {
+    const char *a[NFRIEND], *n = conf_get(&mine, "player_name", "");
+    int i, k = 0;
+    if (!n[0]) { char b[24]; snprintf(b, sizeof b, "Player %d", 100 + (int)SDL_rand(900)); conf_set(&mine, "player_name", b); n = conf_get(&mine, "player_name", "Player"); }
+    for (i = 0; i < NFRIEND; i++) { const char *v = conf_get(&mine, friend_key(i), ""); if (v[0]) a[k++] = v; }
+    meet_set(n, conf_int(&mine, "visible", 1), conf_int(&mine, "tailscale", 1), a, k);
+}
+/* typing, also with a controller */
+static char entry[64], entry_title[60], entry_help[200];
+static int entry_kind, ex, ey, entry_shift, entry_grid;        /* 1 the name, 2 a friend's address */
+static void entry_open(int kind, const char *title_, const char *help_, const char *now) {
+    entry_kind = kind; ex = 0; ey = 1; entry_grid = 0; entry_shift = kind == 1 && !now[0];
+    snprintf(entry, sizeof entry, "%s", now); snprintf(entry_title, sizeof entry_title, "%s", title_); snprintf(entry_help, sizeof entry_help, "%s", help_);
+    note[0] = 0; screen = S_ENTRY;
+    SDL_StartTextInput(win);
+}
+static void entry_add(const char *t) {
+    size_t max = entry_kind == 1 ? 24 : 60;
+    for (; *t; t++) {
+        unsigned char c = (unsigned char)*t;
+        if (strlen(entry) >= max) break;
+        if (entry_kind == 2 && !(SDL_isalnum(c) || c == '.' || c == '-')) continue;
+        if (c < ' ' || c == 127) continue;
+        { size_t n = strlen(entry); entry[n] = (char)c; entry[n + 1] = 0; }
+    }
+    { size_t n = strlen(entry), k = n; while (k && ((unsigned char)entry[k - 1] & 0xC0) == 0x80) k--;      /* a letter that was cut off goes whole */
+      if (k && (unsigned char)entry[k - 1] >= 0xC0) { unsigned char c = (unsigned char)entry[k - 1]; size_t want = c >= 0xF0 ? 4 : c >= 0xE0 ? 3 : 2; if (n - (k - 1) < want) entry[k - 1] = 0; } }
+}
+static void entry_del(void) { size_t n = strlen(entry); while (n && ((unsigned char)entry[n - 1] & 0xC0) == 0x80) n--; if (n) n--; entry[n] = 0; }
+static void entry_close(int keep) {
+    char *t = trim(entry);
+    int i;
+    SDL_StopTextInput(win);
+    screen = S_MEET;
+    if (!keep || !t[0]) return;
+    if (entry_kind == 1) conf_set(&mine, "player_name", t);
+    else {
+        for (i = 0; i < NFRIEND; i++) if (!strcmp(conf_get(&mine, friend_key(i), ""), t)) return;
+        for (i = 0; i < NFRIEND && conf_get(&mine, friend_key(i), "")[0]; i++) ;
+        if (i < NFRIEND) conf_set(&mine, friend_key(i), t);
+    }
+    meet_sync();
+}
+static void scr_entry(void) {
+    static const char *const keys[4] = {"1234567890", "qwertyuiop", "asdfghjkl-", "zxcvbnm.'_"};
+    static const char *const low[4] = {"Shift", "Space", "Delete", "Done"};
+    int x, y;
+    float kx = PX, ky = 290, w = 60, h = 52;
+    text(F_TITLE, 60, PX, 40, WHITE, entry_title);
+    text_wrap(F_TEXT, 17, PX, 116, 660, SOFT, entry_help);
+    rrect(PX, 200, 660, 62, 10, 0x08080AC4); rring(PX, 200, 660, 62, 10, 1.5f, AMBER);
+    { float e = text_cut(F_BOLD, 26, PX + 20, 214, 610, WHITE, entry); if (SDL_GetTicks() / 500 % 2) rrect(PX + 22 + e, 214, 2.5f, 34, 1, AMBER); }
+    if (nav & N_UP) ey = (ey + 4) % 5;
+    if (nav & N_DOWN) ey = (ey + 1) % 5;
+    { int n = ey < 4 ? 10 : 4; if (nav & (N_UP | N_DOWN)) ex = ey == 4 ? ex * 4 / 10 : (nav & N_UP && ey == 3) ? ex * 10 / 4 : ex; if (ex >= n) ex = n - 1; if (nav & N_LEFT) ex = (ex + n - 1) % n; if (nav & N_RIGHT) ex = (ex + 1) % n; }
+    for (y = 0; y < 5; y++) for (x = 0; x < (y < 4 ? 10 : 4); x++) {
+        float W = y < 4 ? w : 159, X = kx + (float)x * (W + 7), Y = ky + (float)y * (h + 7);
+        int f = ex == x && ey == y && (use_pad || entry_grid), hit;
+        char t[12];
+        if (mouse_moved && hover(X, Y, W, h)) { ex = x; ey = y; }
+        hit = (f && nav & N_OK) || (clicked && hover(X, Y, W, h));
+        if (y < 4) { t[0] = entry_shift ? (char)SDL_toupper(keys[y][x]) : keys[y][x]; t[1] = 0; } else snprintf(t, sizeof t, "%s", low[x]);
+        rrect(X, Y, W, h, 8, f ? AMBER : y == 4 && x == 0 && entry_shift ? 0xFFFFFF50 : 0x08080AC4); rring(X, Y, W, h, 8, 1, 0xFFFFFF47);
+        text_c(F_HEAD, 24, X + W / 2, Y + 11, f ? DARK : WHITE, t);
+        if (!hit) continue;
+        if (y < 4) { entry_add(t); if (entry_shift && !SDL_isdigit(t[0])) entry_shift = 0; }
+        else if (x == 0) entry_shift = !entry_shift;
+        else if (x == 1) entry_add(" ");
+        else if (x == 2) entry_del();
+        else { entry_close(1); return; }
+    }
+    focus = -1;                                    /* Enter is for the keys above */
+    mute_button();
+    if (use_pad || entry_grid) hints(1, 0);
+    else { float k, X = PX; keycap(X, LH - 44, "Enter", &k); X += k + 8; X += text(F_TEXT, 15, X, LH - 40, SOFT, "Done") + 22; keycap(X, LH - 44, "Esc", &k); text(F_TEXT, 15, X + k + 8, LH - 40, SOFT, "Cancel"); }
+}
+static void scr_meet(void) {
+    static int rem = -1;
+    Found f[64];
+    int i, ts_, pcs, sec, n = meet_list(f, 64, &ts_, &pcs, &sec), nf = 0;
+    char v[120], h[260];
+    static char hs[72][260];
+    page_begin("Multiplayer");
+    {   /* players come and go above the other rows: the chosen row stays chosen */
+        static int was;
+        if (n != was && focus_screen == S_MEET && focus >= was) { focus += n - was; if (focus < 0) focus = 0; }
+        was = n;
+    }
+    for (i = 0; i < n; i++) {
+        int other = strcmp(f[i].version, VERSION) != 0;
+        snprintf(v, sizeof v, "%s%s%s", other ? "has version " : "", other ? f[i].version : "", other ? "" : f[i].playing ? "In the game" : "In the launcher");
+        if (other) snprintf(hs[i], sizeof hs[i], "%s has version %s and you have %s. Race with the same version: update the older one.", f[i].name, f[i].version, VERSION);
+        else snprintf(hs[i], sizeof hs[i], "%s, at %s. To race, both start the game and choose Connect Players, then LAN and friends.", f[i].far ? "Over Tailscale or the internet" : "On your network", f[i].ip);
+        row(f[i].name, v, hs[i], 0);
+        if (!other && row_y - RH > PY - 5 && row_y - RH < PY + page_h - 20) disc(PX + PW - 34 - text_w(F_TEXT, 17, v), row_y - RH + 21, 5, GREEN);
+    }
+    if (!n) {
+        const char *t = sec < 0 ? "The search could not start: another program on this PC uses UDP port 21799." : sec < 9 ? "Looking for players..."
+            : "Nobody found yet. The other PC needs ThirdGear open, on the same network. If it is, a firewall may be in the way: allow UDP ports 21799 to 21815.";
+        row_y += 8 + text_wrap(F_TEXT, 17, PX + 18, row_y + 6, PW - 40, sec < 9 && sec >= 0 ? SOFT : WHITE, t) + 8;
+    }
+    if (row("Start the game", "Play", "Then choose Connect Players, and LAN and friends. One creates a game, the others join it.", 0) && !root_state && setup_ready(kit, built)) { play = 1; return; }
+    if (row("Your name", conf_get(&mine, "player_name", ""), "What others see here. In races the game uses the player name you set there.", 0)) { entry_open(1, "Your name", "What other ThirdGear players see in their list.", conf_get(&mine, "player_name", "")); return; }
+    i = conf_int(&mine, "visible", 1);
+    if (row("Others can find you", i ? "On" : "Off", "Shows your name and version to ThirdGear players on your network. Off: you still see them.", 1)) { conf_seti(&mine, "visible", !i); meet_sync(); }
+    i = conf_int(&mine, "tailscale", 1);
+    if (!i) snprintf(v, sizeof v, "Off"); else if (ts_ == TS_ON) snprintf(v, sizeof v, pcs == 1 ? "On, 1 PC" : "On, %d PCs", pcs); else snprintf(v, sizeof v, "On, not running");
+    if (row("Look on Tailscale", v, "Tailscale joins PCs over the internet as if they were at home. ThirdGear looks on the PCs in it by itself.", 1)) { conf_seti(&mine, "tailscale", !i); meet_sync(); }
+    for (i = 0; i < NFRIEND; i++) {
+        const char *a = conf_get(&mine, friend_key(i), "");
+        Found g;
+        if (!a[0]) continue;
+        nf++;
+        snprintf(h, sizeof h, "Friend at %s", a);
+        if (meet_friend(a, &g)) snprintf(v, sizeof v, "%s", g.name); else snprintf(v, sizeof v, "Not there now");
+        if (row(h, rem == i ? "Press again to remove" : v, "A saved address. Press to remove it.", 0)) {
+            if (rem == i) { conf_set(&mine, friend_key(i), ""); meet_sync(); rem = -1; } else rem = i;
+        }
+    }
+    if (nav & (N_UP | N_DOWN | N_BACK)) rem = -1;
+    if (nf < NFRIEND && row("Add a friend", "Type address", "For a friend on a VPN that the search does not reach: the address of their PC in it.", 0)) { entry_open(2, "Add a friend", "The address of their PC, such as 100.64.0.2, or its name on your VPN.", ""); return; }
+    page_end();
+}
 static void scr_home(void) {
     float y = 262;
     title();
-    if (button(PX, y, 400, 76, 38, "Play", 1)) {
+    if (button(PX, y, 400, 68, 36, "Play", 1)) {
         if (root_state) { snprintf(note, sizeof note, "%s", state_text(root_state)); screen = S_FIRST; }
         else if (!setup_ready(kit, built)) begin_setup();
         else play = 1;
     }
-    if (button(PX, y + 88, 400, 52, 24, "Graphics and sound", 0)) screen = S_GFX;
-    if (button(PX, y + 152, 400, 52, 24, "Controllers", 0)) screen = S_CTRL;
-    if (button(PX, y + 216, 400, 52, 24, "Game folder", 0)) screen = S_FOLDER;
-    if (button(PX, y + 280, 400, 44, 22, "Quit", 0)) quit = 1;
+    if (button(PX, y + 78, 400, 48, 24, "Multiplayer", 0)) screen = S_MEET;
+    {
+        Found f[64];
+        int n = meet_list(f, 64, NULL, NULL, NULL);
+        char t[40];
+        if (n) { snprintf(t, sizeof t, n == 1 ? "1 player found" : "%d players found", n); text_r(F_BOLD, 15, PX + 380, y + 92, GREEN, t); }
+    }
+    if (button(PX, y + 133, 400, 48, 24, "Graphics and sound", 0)) screen = S_GFX;
+    if (button(PX, y + 188, 400, 48, 24, "Controllers", 0)) screen = S_CTRL;
+    if (button(PX, y + 243, 400, 48, 24, "Game folder", 0)) screen = S_FOLDER;
+    if (button(PX, y + 298, 400, 42, 22, "Quit", 0)) quit = 1;
     footer(note[0] ? note : info[0] ? info : "Game found, Modern Patch v1.6.1", note[0] ? RED : info[0] ? GREEN : WHITE);
     {
         Update u;
@@ -906,7 +1041,7 @@ static void do_restart(void) {
     snprintf(p, sizeof p, "%s/updated.txt", settings);
     if ((f = fopen(p, "w"))) { fprintf(f, "%s\n", u.version); fclose(f); }
     music_on(0, 200); SDL_Delay(600);
-    music_stop(); update_stop();
+    music_stop(); update_stop(); meet_stop();
     window_close_all();
     setenv("HOME", home, 1);                       /* not the portable folder of the old one: the new one sets its own */
     { static const char *const v[] = {"XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_CACHE_HOME", "APPIMAGE", "APPDIR", "ARGV0", "OWD"}; size_t i; for (i = 0; i < sizeof v / sizeof v[0]; i++) unsetenv(v[i]); }
@@ -967,7 +1102,7 @@ static void open_all(void) {
     res_list();
 }
 static void game_run(void) {
-    char lib[1200], log[1200];
+    char lib[1200], log[1200], over[1200], peers[1200];
     int st = 0, i;
     pid_t pid;
     Uint64 t0;
@@ -975,7 +1110,9 @@ static void game_run(void) {
     play = 0;
     update_stop();
     setup_lib(lib, sizeof lib, built);
-    snprintf(log, sizeof log, "%s/nfs3.log", logs);
+    snprintf(log, sizeof log, "%s/nfs3.log", logs); snprintf(over, sizeof over, "%s/Menus", built); snprintf(peers, sizeof peers, "%s/players.txt", settings);
+    meet_peers(peers);
+    meet_playing(1);
     /* everything is let go of first: the game wants the controllers, the sound and the screen for itself */
     for (i = 0; i < npads; i++) SDL_CloseGamepad(pads[i]);
     npads = 0;
@@ -983,9 +1120,10 @@ static void game_run(void) {
     window_close();
     SDL_Quit();
     t0 = (Uint64)time(NULL);
-    if (!(pid = fork())) { execl(game_exe, game_exe, "--data", saves, "--settings", settings, "--log", log, "--gamelib", lib, root, (char *)NULL); _exit(127); }
+    if (!(pid = fork())) { execl(game_exe, game_exe, "--data", saves, "--settings", settings, "--log", log, "--overlay", over, "--peers", peers, "--gamelib", lib, root, (char *)NULL); _exit(127); }
     while (pid > 0 && waitpid(pid, &st, 0) < 0 && errno == EINTR) ;
-    if (!back && WIFEXITED(st) && !WEXITSTATUS(st)) exit(0);
+    meet_playing(0);
+    if (!back && WIFEXITED(st) && !WEXITSTATUS(st)) { meet_stop(); exit(0); }
     open_all();
     conf_load(&port);                              /* the game's own menu changes some of them */
     note[0] = info[0] = 0;
@@ -1015,6 +1153,7 @@ static void test_step(void) {
             test_js = SDL_OpenJoystick(SDL_AttachVirtualJoystick(&d));
         } else if (w[0] == 'b' || w[0] == 'r') SDL_SetJoystickVirtualButton(test_js, atoi(w + 1), w[0] == 'b');
         else if (w[0] == 'a') { int a = 0, v = 0; sscanf(w + 1, "%d:%d", &a, &v); SDL_SetJoystickVirtualAxis(test_js, a, (Sint16)v); }
+        else if (w[0] == 't') { static char tx[200]; SDL_Event v; SDL_zero(v); snprintf(tx, sizeof tx, "%s", w + 1); v.type = SDL_EVENT_TEXT_INPUT; v.text.text = tx; SDL_PushEvent(&v); test_at = SDL_GetTicks() + 200; }
         else if (w[0] == 'q') quit = 1;
     }
 }
@@ -1152,6 +1291,8 @@ static void first_screen(void) {
     folder_load();
     music_sync();
     update_start();
+    if (!getenv("TG_TEST") || getenv("TG_MEET_TEST")) meet_start(VERSION);
+    meet_sync();
     if (root_state) { screen = S_FIRST; if (root[0]) snprintf(note, sizeof note, "%s", root_state == 2 ? "Your game folder is not where it was. Is its drive connected? Choose it again, or start ThirdGear again once it is there." : state_text(root_state)); }
     else if (!setup_ready(kit, built)) begin_setup();
     else if (conf_int(&mine, "skip", 0)) { screen = S_START; skip_at = SDL_GetTicks() + 1800; }
@@ -1193,6 +1334,15 @@ int main(int argc, char **argv) {
             case SDL_EVENT_MOUSE_WHEEL: wheel += e.wheel.y; break;
             case SDL_EVENT_KEY_DOWN:
                 use_pad = 0; any = 1;
+                if (screen == S_ENTRY) {           /* letters come as text */
+                    if (e.key.key == SDLK_BACKSPACE) { entry_del(); entry_grid = 0; }
+                    else if ((e.key.key == SDLK_RETURN || e.key.key == SDLK_KP_ENTER) && !e.key.repeat) { if (entry_grid) nav |= N_OK; else entry_close(1); }      /* after the arrows: the key they chose; after typing: done */
+                    else if (e.key.key == SDLK_ESCAPE) nav |= N_BACK;
+                    else if (e.key.key == SDLK_UP) nav |= N_UP; else if (e.key.key == SDLK_DOWN) nav |= N_DOWN;
+                    else if (e.key.key == SDLK_LEFT) nav |= N_LEFT; else if (e.key.key == SDLK_RIGHT) nav |= N_RIGHT;
+                    if (nav & (N_UP | N_DOWN | N_LEFT | N_RIGHT)) entry_grid = 1;
+                    break;
+                }
                 switch (e.key.key) {
                 case SDLK_UP: nav |= N_UP; break; case SDLK_DOWN: case SDLK_TAB: nav |= N_DOWN; break;
                 case SDLK_LEFT: nav |= N_LEFT; break; case SDLK_RIGHT: nav |= N_RIGHT; break;
@@ -1205,6 +1355,7 @@ int main(int argc, char **argv) {
                 default: break;
                 }
                 break;
+            case SDL_EVENT_TEXT_INPUT: if (screen == S_ENTRY && !(entry_grid && e.text.text[0] == ' ')) { entry_add(e.text.text); entry_grid = 0; } break;
             case SDL_EVENT_GAMEPAD_ADDED: case SDL_EVENT_GAMEPAD_REMOVED: pads_scan(); break;
             case SDL_EVENT_GAMEPAD_BUTTON_DOWN: {
                 SDL_Gamepad *p = SDL_GetGamepadFromID(e.gbutton.which);
@@ -1230,7 +1381,7 @@ int main(int argc, char **argv) {
         LW = (float)w / S; LH = (float)h / S;
         if (lastpx != (int)(S * 1000)) { lastpx = (int)(S * 1000); ui_reset(); }
 
-        if (screen != focus_screen) { focus_screen = screen; if (!focus_set) focus = 0; scroll = scroll_to = 0; sure = 0; nav &= ~(unsigned)N_OK; clicked = 0; }
+        if (screen != focus_screen) { focus_screen = screen; if (!focus_set) focus = screen == S_MEET ? meet_list(NULL, 0, NULL, NULL, NULL) : 0; scroll = scroll_to = 0; sure = 0; nav &= ~(unsigned)N_OK; clicked = 0; }
         focus_set = 0;
         if (nav & N_UP) focus--;
         if (nav & N_DOWN) focus++;
@@ -1242,10 +1393,11 @@ int main(int argc, char **argv) {
             switch (s) {
             case S_HOME: scr_home(); break; case S_FIRST: scr_first(); break; case S_BROWSE: scr_browse(); break; case S_SETUP: scr_setup(); break;
             case S_FAILED: scr_failed(); break; case S_GFX: scr_gfx(); break; case S_CTRL: scr_ctrl(); break; case S_TEST: scr_test(); break;
-            case S_FOLDER: scr_folder(); break; case S_MUSIC: scr_music(); break; case S_START: scr_start(); break; case S_WHERE: scr_where(); break; case S_UPDATE: scr_update(); break;
+            case S_FOLDER: scr_folder(); break; case S_MUSIC: scr_music(); break; case S_START: scr_start(); break; case S_WHERE: scr_where(); break; case S_UPDATE: scr_update(); break; case S_MEET: scr_meet(); break; case S_ENTRY: scr_entry(); break;
             }
             if (s == screen && nav & N_BACK) {
-                if (s == S_GFX || s == S_CTRL || s == S_FOLDER) { screen = S_HOME; note[0] = 0; }
+                if (s == S_ENTRY) entry_close(0);
+                else if (s == S_GFX || s == S_CTRL || s == S_FOLDER || s == S_MEET) { screen = S_HOME; note[0] = 0; }
                 else if (s == S_MUSIC) { screen = S_GFX; note[0] = 0; }
                 else if (s == S_UPDATE) { Update u; update_poll(&u); if (u.state != U_LOADING && u.state != U_READY) { screen = update_back; news_y = 0; } }
             }
@@ -1280,7 +1432,7 @@ int main(int argc, char **argv) {
         }
         if (SDL_GetWindowFlags(win) & (SDL_WINDOW_MINIMIZED | SDL_WINDOW_OCCLUDED)) SDL_Delay(100);
     }
-    setup_cancel(); update_stop();
+    setup_cancel(); update_stop(); meet_stop();
     music_on(0, 150); { Uint64 t = SDL_GetTicks(); while (!music_silent() && SDL_GetTicks() - t < 300) SDL_Delay(10); }
     music_stop();
     window_close();

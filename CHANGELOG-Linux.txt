@@ -1,3 +1,27 @@
+ThirdGear, version 1.3
+
+New
+- Multiplayer screen in the launcher. It lists the other ThirdGear players on your network by
+  itself, with their name, and whether they are in the launcher or in the game. It tells you when
+  somebody has another version, and what to check when nobody is found.
+- Friends over the internet: with Tailscale on both PCs, ThirdGear finds them by itself. The
+  address of a friend on another VPN can be saved once.
+- The game's own search looks on every network your PC is on, not only the main one, and reaches
+  those friends too. Their games show up in the game's list like any other.
+- Typing in the launcher also works with a controller.
+
+Changed
+- Connect Players in the game: "Network (IPX)" is now "LAN and friends", and "Network (TCP)" is
+  "By address", in all six languages. Serial, modem and EA's old online service are gone from it.
+  Your game folder is not changed.
+
+Tested
+- A race between two PCs on one network, and joining a game over a tunnel between two homes.
+
+Not tested yet
+- Tailscale itself, and more than two players.
+
+
 ThirdGear, version 1.2
 
 New

@@ -293,6 +293,10 @@ int main(int argc, char **argv) {
         else if (!strcmp(argv[i], "--choose-folder")) choose = 1;
         else if (!strcmp(argv[i], "--write-config")) cfg_only = 1;       /* the launcher: make port.txt when there is none */
         else if (!strcmp(argv[i], "--data") && i + 1 < argc) snprintf(g_user_root, sizeof g_user_root, "%s", argv[++i]), data = 1;   /* from the launcher */
+#if defined(NFS3_GAMELIB)
+        else if (!strcmp(argv[i], "--overlay") && i + 1 < argc) { extern char g_overlay[1024]; snprintf(g_overlay, sizeof g_overlay, "%s", argv[++i]); }
+        else if (!strcmp(argv[i], "--peers") && i + 1 < argc) { void ipx_peers(const char *file); ipx_peers(argv[++i]); }
+#endif
         else if (!strcmp(argv[i], "--settings") && i + 1 < argc) snprintf(g_cfg_root, sizeof g_cfg_root, "%s", argv[++i]);
         else if (!strcmp(argv[i], "--log") && i + 1 < argc) snprintf(g_log_path, sizeof g_log_path, "%s", argv[++i]);
 #if defined(NFS3_GAMELIB)
@@ -393,6 +397,9 @@ int main(int argc, char **argv) {
     if (getenv("NFS3_STALL_DUMP")) SDL_CreateThread(stall_dump, "stall", (void *)getenv("NFS3_STALL_DUMP"));
     thrash_register();
     eacsnd_register();
+#if defined(NFS3_GAMELIB)
+    { void menu_patch(void); snprintf(g_host_root, sizeof g_host_root, "%s", root); menu_patch(); }
+#endif
     rt_start(&nfs3_module, root);
     return 0;
 }

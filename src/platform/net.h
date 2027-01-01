@@ -16,6 +16,7 @@ int pn_socket(int tcp);                 /* a non-blocking socket, or PN_ERR */
 void pn_close(int s);
 int pn_bind(int s, uint32_t ip, uint16_t port, int reuse);
 int pn_broadcast(int s);                /* allow sending to 255.255.255.255 */
+int pn_nets(uint32_t *ip, uint32_t *mask, int max);     /* the networks this PC is on (Linux; 0 elsewhere): its address and the mask of each */
 int pn_nodelay(int s);
 int pn_listen(int s, int backlog);
 int pn_accept(int s, uint32_t *ip, uint16_t *port);      /* new socket, PN_AGAIN or PN_ERR */
