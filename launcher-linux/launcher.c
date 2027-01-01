@@ -486,6 +486,7 @@ static int sure, asked, update_back = S_HOME;
 static void scr_gfx(void) {
     page_begin("Graphics and sound");
     choice(&port, "Resolution", "resolution", "auto", res, nres, "How sharp races are. A lower one runs faster on weak graphics.");
+    CHOICE(&port, "Graphics engine", "renderer", "opengl", "Both look the same. Vulkan is new: it is what later improvements build on. Where it does not start, OpenGL takes over.", {"opengl", "OpenGL"}, {"vulkan", "Vulkan (new)"});
     CHOICE(&port, "Full screen", "fullscreen", "0", "Start in full screen. Alt+Enter switches while you play.", ONOFF);
     CHOICE(&port, "Picture shape", "aspect", "16:9", "Widescreen shows more to the sides. 4:3 is the original picture.", {"16:9", "Widescreen"}, {"4:3", "Original 4:3"});
     CHOICE(&port, "Edge smoothing", "antialias", "4", "Smooths jagged edges. Turn it down if races are not smooth.", {"0", "Off"}, {"2", "2x"}, {"4", "4x"}, {"8", "8x"});

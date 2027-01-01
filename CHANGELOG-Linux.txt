@@ -1,3 +1,20 @@
+ThirdGear, version 1.6
+
+New
+- A second graphics engine, in Vulkan: launcher, Graphics and sound, Graphics engine. It is made to
+  look the same as the OpenGL one. Later improvements to the picture will build on it.
+- OpenGL stays the one that is used unless you choose Vulkan. Where Vulkan does not start, OpenGL
+  takes over by itself, and the log says why.
+
+Tested
+- The same races by day and by night in both engines, frame by frame: nearly all of each picture is
+  identical, and the rest differs by little.
+
+Good to know
+- The Vulkan engine was made and tested without a real graphics card. If anything looks wrong with
+  it, choose OpenGL again and report it, with the files in Logs and the name of your graphics card.
+
+
 ThirdGear, version 1.5.1
 
 Changed

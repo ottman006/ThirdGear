@@ -57,7 +57,7 @@ jobs:
         run: |
           sudo apt-get update -qq
           sudo apt-get install -y -qq --no-install-recommends build-essential cmake ninja-build git curl pkg-config librsvg2-bin xvfb binutils \
-              libgl1-mesa-dri libgl-dev libegl-dev libgles-dev libdrm-dev libgbm-dev \
+              libgl1-mesa-dri libgl-dev libegl-dev libgles-dev libdrm-dev libgbm-dev libvulkan-dev \
               libx11-dev libxext-dev libxrandr-dev libxcursor-dev libxfixes-dev libxi-dev libxss-dev libxtst-dev libxkbcommon-dev \
               libwayland-dev libwayland-bin wayland-protocols libdecor-0-dev \
               libasound2-dev libpulse-dev libpipewire-0.3-dev libudev-dev libdbus-1-dev libibus-1.0-dev libusb-1.0-0-dev

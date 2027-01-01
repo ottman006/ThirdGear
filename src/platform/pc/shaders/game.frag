@@ -1,0 +1,36 @@
+#version 450
+/* As gfx_gl.c's, with what does not change inside a draw fixed when the pipeline is made: a draw without
+ * an alpha test has no discard in it, so the GPU can test depth before it shades. */
+layout(push_constant) uniform P { vec2 scale; float zoff; float aref; vec4 fog; } p;
+layout(constant_id = 0) const int TEXTURED = 1;
+layout(constant_id = 1) const int TEXOP = 0;
+layout(constant_id = 2) const int SPEC = 0;
+layout(constant_id = 3) const int ATEST = 0;
+layout(constant_id = 4) const int AFUNC = 7;
+layout(constant_id = 5) const int FOG = 0;
+layout(set = 0, binding = 0) uniform sampler2D u_tex;
+layout(location = 0) in vec4 v_col;
+layout(location = 1) in vec4 v_spec;
+layout(location = 2) in vec2 v_uv;
+layout(location = 0) out vec4 o;
+void main() {
+    vec4 c = v_col;
+    if (TEXTURED == 1) {
+        vec4 t = texture(u_tex, v_uv);
+        if (TEXOP == 0) c = t * c;
+        else if (TEXOP == 1) c = t;
+        else if (TEXOP == 2) c = vec4(t.rgb + c.rgb, t.a * c.a);
+        else if (TEXOP == 3) c = vec4(t.rgb * c.rgb * 2.0, t.a * c.a);
+        else c = vec4(t.rgb * c.rgb * 4.0, t.a * c.a);
+    }
+    if (SPEC == 1) c.rgb += v_spec.rgb;
+    if (ATEST == 1) {
+        float a = floor(c.a * 255.0 + 0.5);
+        bool pass = AFUNC == 0 ? false : AFUNC == 1 ? a < p.aref : AFUNC == 2 ? a == p.aref :
+                    AFUNC == 3 ? a <= p.aref : AFUNC == 4 ? a > p.aref : AFUNC == 5 ? a != p.aref :
+                    AFUNC == 6 ? a >= p.aref : true;
+        if (!pass) discard;
+    }
+    if (FOG == 1) c.rgb = mix(p.fog.rgb, c.rgb, v_spec.a);
+    o = clamp(c, 0.0, 1.0);
+}

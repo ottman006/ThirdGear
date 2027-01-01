@@ -3,7 +3,7 @@
 # translated and compiled on the player's PC, by the kit in here.
 #   packaging/linux/build.sh
 # Needs: gcc, cmake, ninja, meson, git, curl, rsvg-convert, python3 with pip (capstone, pefile,
-# pyinstaller), and the X11, Wayland, PulseAudio, PipeWire, ALSA, udev and D-Bus development packages.
+# pyinstaller), and the Vulkan headers, and the X11, Wayland, PulseAudio, PipeWire, ALSA, udev and D-Bus development packages.
 # GitHub runs it too: .github/workflows/build.yml has the whole list of packages for Ubuntu 24.04.
 # TG_VERSION=1.2 puts another version in the launcher. Set TG_DEPS to a folder with lib/libSDL3.a, lib/libepoxy.a and include/ to use those.
 set -eu

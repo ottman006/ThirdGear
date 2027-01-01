@@ -9,7 +9,10 @@
  * Anti-aliasing (USER/port.txt antialias = 2/4/8): the display-sized target is multisampled and
  * resolved into a plain one (rfbo) at present and before a read; the mode-sized menu target stays
  * plain. Textures the driver gave mipmaps (GFX_TEX_AUTOMIP) are filtered trilinearly and
- * anisotropically (anisotropy = 1..16) when the game asks for linear filtering. */
+ * anisotropically (anisotropy = 1..16) when the game asks for linear filtering.
+ *
+ * renderer = vulkan in port.txt: the queue's commands go to gfx_vk.c instead. Where Vulkan does not start,
+ * OpenGL takes over and the log says why. */
 #include <SDL3/SDL.h>
 #if defined(_WIN32)
 #include <windows.h>               /* EnumDisplaySettingsA: the screen's size in real pixels */
@@ -21,6 +24,7 @@
 #include <string.h>
 
 #include "gfx.h"
+#include "gfx_vk.h"
 #include "plat.h"
 #include "rt.h"
 
@@ -55,6 +59,7 @@ static struct {
     uint8_t used[MAX_TEX];               /* game side: which ids are taken */
     /* render thread */
     SDL_Window *win;
+    int vk;                              /* Vulkan draws (gfx_vk.c) */
     SDL_GLContext ctx;
     GLuint fbo, color, depth, prog, screen_tex;
     GLuint rfbo, rcolor;                 /* antialias: the resolved display target (fbo is multisampled) */
@@ -360,6 +365,12 @@ static void save_bmp(uint32_t frame) {
     uint8_t hdr[54] = {'B', 'M'};
     uint8_t *px = (uint8_t *)malloc(size);
     FILE *f;
+    if (G.vk) {
+        uint8_t *top = (uint8_t *)malloc(size);
+        vk_read_picture((uint32_t *)top);
+        for (y = 0; y < h; y++) memcpy(px + (h - 1 - y) * w * 4, top + y * w * 4, w * 4);
+        free(top);
+    } else
     glReadPixels(0, 0, (GLsizei)w, (GLsizei)h, GL_BGRA, GL_UNSIGNED_BYTE, px);   /* bottom row first, as BMP wants */
     snprintf(name, sizeof name, "shot_%u.bmp", frame);
     f = fopen(name, "wb");
@@ -450,7 +461,14 @@ static void resolve(void) {
 /* The frames-per-second counter (port.txt fps_counter = 1; F11 shows and hides it): drawn over the
  * finished picture with small cleared rectangles, so it changes no state the game's drawing uses. */
 static int fps_on = -1;
+static void gl_fill(int x, int y, int w, int h, uint32_t argb) {
+    glClearColor((argb >> 16 & 255) / 255.0f, (argb >> 8 & 255) / 255.0f, (argb & 255) / 255.0f, 1);
+    glScissor(x, y, w, h); glClear(GL_COLOR_BUFFER_BIT);
+}
+static int fps_top;                     /* Vulkan counts rows from the top: the two edges of the picture, added */
+static void vk_fill_up(int x, int y, int w, int h, uint32_t argb) { vk_fill(x, fps_top - y - h, w, h, argb); }
 static void fps_draw(int px, int py, int pw, int ph) {
+    void (*fill)(int x, int y, int w, int h, uint32_t argb) = G.vk ? vk_fill_up : gl_fill;
     static const uint16_t font[] = {0x7B6F, 0x2C97, 0x73E7, 0x73CF, 0x5BC9, 0x79CF, 0x79EF, 0x7292, 0x7BEF, 0x7BCF,   /* 0..9, 3 x 5, top row first */
                                     0x79E4, 0x7BE4, 0x79CF};                                                           /* F P S */
     static uint64_t from; static int frames, fps;
@@ -466,13 +484,20 @@ static void fps_draw(int px, int py, int pw, int ph) {
     c[n++] = fps % 10; c[n++] = -1; c[n++] = 10; c[n++] = 11; c[n++] = 12;
     s = ph / 240 > 1 ? ph / 240 : 1;
     x = px + (pw - n * 4 * s) / 2; y = py + 3 * s;             /* bottom middle: clear of the game's gauges, map and list */
-    glEnable(GL_SCISSOR_TEST);
-    glClearColor(0, 0, 0, 1); glScissor(x - 2 * s, y - 2 * s, n * 4 * s + 3 * s, 9 * s); glClear(GL_COLOR_BUFFER_BIT);
-    glClearColor(1.0f, 0.76f, 0.2f, 1);
+    fps_top = 2 * py + ph;
+    if (!G.vk) glEnable(GL_SCISSOR_TEST);
+    fill(x - 2 * s, y - 2 * s, n * 4 * s + 3 * s, 9 * s, 0xFF000000u);
     for (k = 0; k < n; k++)
         for (i = 0; i < 15 && c[k] >= 0; i++)
-            if (font[c[k]] >> (14 - i) & 1) { glScissor(x + (k * 4 + i % 3) * s, y + (4 - i / 3) * s, s, s); glClear(GL_COLOR_BUFFER_BIT); }
-    glDisable(GL_SCISSOR_TEST);
+            if (font[c[k]] >> (14 - i) & 1) fill(x + (k * 4 + i % 3) * s, y + (4 - i / 3) * s, s, s, 0xFFFFC233u);
+    if (!G.vk) glDisable(GL_SCISSOR_TEST);
+}
+
+static void present_vk(int vsync) {
+    static const VkHooks hooks = {maybe_shot, fps_draw};
+    int r[4] = {G.px, G.py, G.pw, G.ph};
+    vk_present(vsync, r, &hooks);
+    G.px = r[0]; G.py = r[1]; G.pw = r[2]; G.ph = r[3];
 }
 
 static void present(int vsync) {
@@ -540,7 +565,26 @@ int gfx_window_to_game(float x, float y, float *u, float *v) {
     return 1;
 }
 
+static void execute_vk(Cmd *c) {
+    const int *i = c->i;
+    switch (c->op) {
+    case C_VIEWPORT: vk_viewport(i[0], i[1], i[2], i[3]); break;
+    case C_CLEAR: vk_clear(i[0], i[1], i[2], i[3], c->u, i[4], i[5]); break;
+    case C_DRAW: vk_draw(&c->st, i[0], (const GfxVertex *)c->data, (uint32_t)i[1]); break;
+    case C_TEXNEW: vk_tex_new(i[0], (uint32_t)i[1], (uint32_t)i[2], (uint32_t)i[3]); break;
+    case C_TEXUP: vk_tex_upload(i[0], (uint32_t)i[1], (uint32_t)i[2], (uint32_t)i[3], (const uint32_t *)c->data); break;
+    case C_TEXFREE: vk_tex_free(i[0]); break;
+    case C_READ: vk_read((uint32_t *)c->data); c->data = NULL; break;
+    case C_WRITE: vk_write_rows((const uint32_t *)c->data, (uint32_t)i[0], (uint32_t)i[1], (uint32_t)i[2]); break;
+    case C_TARGET:
+        G.small = i[0] != 0; G.dx = i[2]; G.dy = i[3]; G.dw = i[4]; G.dh = i[5];       /* for gfx_window_to_game */
+        vk_target((uint32_t)i[0], (uint32_t)i[1], i[2], i[3], i[4], i[5]);
+        break;
+    }
+}
+
 static void execute(Cmd *c) {
+    if (G.vk && c->op != C_PRESENT) { execute_vk(c); return; }
     switch (c->op) {
     case C_VIEWPORT:
         G.sx0 = c->i[0]; G.sy0 = c->i[1]; G.sx1 = c->i[2]; G.sy1 = c->i[3];
@@ -555,7 +599,7 @@ static void execute(Cmd *c) {
         break;
     case C_DRAW: draw(c); break;
     case C_PRESENT:
-        present(c->i[0]);
+        if (G.vk) present_vk(c->i[0]); else present(c->i[0]);
         SDL_LockMutex(G.m);
         G.frames_queued--;
         SDL_SignalCondition(G.frame_cv);
@@ -595,16 +639,34 @@ static void execute(Cmd *c) {
     }
 }
 
-static int render_thread(void *arg) {
-    (void)arg;
+static SDL_Window *window(SDL_WindowFlags kind) {
+    SDL_Window *w = SDL_CreateWindow("ThirdGear", 1280, 720, kind | SDL_WINDOW_RESIZABLE);
+    /* full screen at the screen's own mode, as Alt+Enter: no mode is set that could fail */
+    if (w && !x86_det && (gfx_fullscreen >= 0 ? gfx_fullscreen : rt_cfg_int("fullscreen", 0)) &&
+        !SDL_SetWindowFullscreen(w, true))
+        rt_log("gfx: no full screen (%s): in a window", SDL_GetError());
+    return w;
+}
+
+static int start_vk(void) {
+    char why[200] = "";
+    int want = rt_cfg_int("antialias", 4);
+    G.samples = want <= 1 ? 0 : want;
+    G.aniso = (float)rt_cfg_int("anisotropy", 16);
+    G.win = window(SDL_WINDOW_VULKAN);
+    if (!G.win) snprintf(why, sizeof why, "%s", SDL_GetError());
+    else if (vk_start(G.win, &G.W, &G.H, &G.samples, &G.aniso, why, sizeof why)) { G.TW = G.W; G.TH = G.H; return 1; }
+    rt_log("gfx: no Vulkan (%s): OpenGL draws", why);
+    if (G.win) SDL_DestroyWindow(G.win);
+    G.win = NULL;
+    return 0;
+}
+
+static void start_gl(void) {
     SDL_GL_SetAttribute(SDL_GL_CONTEXT_MAJOR_VERSION, 2);
     SDL_GL_SetAttribute(SDL_GL_CONTEXT_MINOR_VERSION, 1);
     SDL_GL_SetAttribute(SDL_GL_DOUBLEBUFFER, 1);
-    G.win = SDL_CreateWindow("ThirdGear", 1280, 720, SDL_WINDOW_OPENGL | SDL_WINDOW_RESIZABLE);
-    /* full screen at the screen's own mode, as Alt+Enter: no mode is set that could fail */
-    if (G.win && !x86_det && (gfx_fullscreen >= 0 ? gfx_fullscreen : rt_cfg_int("fullscreen", 0)) &&
-        !SDL_SetWindowFullscreen(G.win, true))
-        rt_log("gfx: no full screen (%s): in a window", SDL_GetError());
+    G.win = window(SDL_WINDOW_OPENGL);
     if (!G.win) rt_fatal(NULL, "SDL window: %s", SDL_GetError());
     G.ctx = SDL_GL_CreateContext(G.win);
     if (!G.ctx) rt_fatal(NULL, "OpenGL does not start (the graphics card's driver may be missing): %s", SDL_GetError());
@@ -617,6 +679,13 @@ static int render_thread(void *arg) {
     glEnableVertexAttribArray(0); glEnableVertexAttribArray(1);
     glEnableVertexAttribArray(2); glEnableVertexAttribArray(3);
     rt_log("gfx: OpenGL %s, %s; render target %ux%u", glGetString(GL_VERSION), glGetString(GL_RENDERER), G.W, G.H);
+}
+
+static int render_thread(void *arg) {
+    const char *e = getenv("NFS3_RENDERER");            /* over port.txt's (tests) */
+    (void)arg;
+    G.vk = !SDL_strcasecmp(e ? e : rt_cfg_str("renderer", "opengl"), "vulkan") && start_vk();
+    if (!G.vk) start_gl();
     SDL_SignalSemaphore(G.ready);
     for (;;) {
         Cmd *c;
