@@ -30,16 +30,22 @@ typedef int socklen_t_;
 #include <net/poll.h>
 #include <arpa/inet.h>
 #define CLOSE closesocket
-#else                                   /* Vita */
+#else                                   /* Linux, Vita */
 #include <arpa/inet.h>
 #include <netdb.h>
 #include <poll.h>
 #include <unistd.h>
+#if defined(__linux__)
+#include <fcntl.h>
+#include <netinet/tcp.h>
+#include <signal.h>
+#else
 #include <psp2/net/net.h>
 #include <psp2/net/netctl.h>
 #include <psp2/pspnet_adhoc.h>
 #include <psp2/pspnet_adhocctl.h>
 #include <psp2/sysmodule.h>
+#endif
 #define CLOSE close
 #endif
 typedef socklen_t socklen_t_;
@@ -51,6 +57,18 @@ typedef socklen_t socklen_t_;
 #define E_NOTCONN ENOTCONN
 #define SO_NBIO_ 0x1100                 /* SOL_SOCKET option on both consoles */
 #endif
+
+/* make a new socket non-blocking */
+static void nonblock(int s) {
+#if defined(_WIN32)
+    u_long one = 1; ioctlsocket((SOCKET)s, FIONBIO, &one);
+#elif defined(__linux__)
+    int fl = fcntl(s, F_GETFL, 0);
+    fcntl(s, F_SETFL, (fl < 0 ? 0 : fl) | O_NONBLOCK);
+#else
+    int one = 1; setsockopt(s, SOL_SOCKET, SO_NBIO_, &one, sizeof one);
+#endif
+}
 
 #ifndef TCP_NODELAY
 #define TCP_NODELAY 1
@@ -74,9 +92,9 @@ static void addr(struct sockaddr_in *a, uint32_t ip, uint16_t port) {
     a->sin_addr.s_addr = htonl(ip);
 }
 
-/* NFS_LOOPBACK set (test aid, Windows): sockets stay on 127.0.0.1, so the Windows firewall does not ask about
+/* NFS_LOOPBACK set (test aid, PC): sockets stay on 127.0.0.1, so the Windows firewall does not ask about
  * test builds. Copies on the same PC still find each other: broadcasts and our own address go there too. */
-#if defined(_WIN32)
+#if defined(_WIN32) || defined(__linux__)
 #define LOOPBACK 0x7F000001u
 static int loopback(void) {
     static int on = -1;
@@ -98,6 +116,8 @@ int pn_init(void) {
     if (netInitialize() < 0) { rt_log("net: netInitialize failed"); return 0; }
     sysModuleLoad(SYSMODULE_NETCTL);    /* for the local address (netCtlGetInfo) */
     if (netCtlInit() < 0) rt_log("net: netCtlInit failed");
+#elif defined(__linux__)
+    signal(SIGPIPE, SIG_IGN);           /* a send to a closed connection is an error, not the end of the game */
 #else
     {
         static char mem[1024 * 1024];
@@ -121,11 +141,7 @@ int pn_init(void) {
 int pn_socket(int tcp) {
     int s = (int)socket(AF_INET, tcp ? SOCK_STREAM : SOCK_DGRAM, 0);
     if (s < 0) return fail();
-#if defined(_WIN32)
-    { u_long one = 1; ioctlsocket((SOCKET)s, FIONBIO, &one); }
-#else
-    { int one = 1; setsockopt(s, SOL_SOCKET, SO_NBIO_, &one, sizeof one); }
-#endif
+    nonblock(s);
     return s;
 }
 
@@ -133,7 +149,7 @@ void pn_close(int s) { if (s >= 0) CLOSE(s); }
 
 int pn_bind(int s, uint32_t ip, uint16_t port, int reuse) {
     struct sockaddr_in a;
-#if defined(_WIN32)
+#if defined(_WIN32) || defined(__linux__)
     if (!ip && loopback()) ip = LOOPBACK;
 #endif
     if (reuse) { int one = 1; setsockopt(s, SOL_SOCKET, SO_REUSEADDR, (const char *)&one, sizeof one); }
@@ -152,11 +168,7 @@ int pn_accept(int s, uint32_t *ip, uint16_t *port) {
     socklen_t_ n = sizeof a;
     int r = (int)accept(s, (struct sockaddr *)&a, &n);
     if (r < 0) return fail();
-#if defined(_WIN32)
-    { u_long one = 1; ioctlsocket((SOCKET)r, FIONBIO, &one); }
-#else
-    { int one = 1; setsockopt(r, SOL_SOCKET, SO_NBIO_, &one, sizeof one); }
-#endif
+    nonblock(r);
     if (ip) *ip = ntohl(a.sin_addr.s_addr);
     if (port) *port = ntohs(a.sin_port);
     return r;
@@ -214,7 +226,7 @@ int pn_recv(int s, void *p, int n) {
 int pn_sendto(int s, const void *p, int n, uint32_t ip, uint16_t port) {
     struct sockaddr_in a;
     int r;
-#if defined(_WIN32)
+#if defined(_WIN32) || defined(__linux__)
     if (ip == 0xFFFFFFFFu && loopback()) ip = LOOPBACK;
 #endif
     addr(&a, ip, port);
@@ -248,7 +260,7 @@ uint32_t pn_local_ip(void) {
     memset(&i, 0, sizeof i);
     if (netCtlGetInfo(NET_CTL_INFO_IP_ADDRESS, &i) < 0 || !inet_aton(i.ip_address, &a)) return 0;
     return ntohl(a.s_addr);
-#elif defined(_WIN32)
+#elif defined(_WIN32) || defined(__linux__)
     /* the address the route to the outside leaves from: a UDP "connect" picks it, nothing is sent */
     int s = (int)socket(AF_INET, SOCK_DGRAM, 0);
     uint32_t ip = 0;

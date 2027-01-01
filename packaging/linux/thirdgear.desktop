@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=ThirdGear
+Comment=Native Linux port for your own copy of Need for Speed III
+Exec=thirdgear
+Icon=thirdgear
+Categories=Game;
+Terminal=false
+StartupWMClass=thirdgear

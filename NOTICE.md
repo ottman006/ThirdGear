@@ -9,8 +9,8 @@ both are made locally from the player's own copy. The game routine addresses, be
 and the short byte patch in `tools/lifter/analysis.py` are analysis material; this project grants no
 rights to the underlying game. The Modern Patch is © VEG and is not part of this repository either.
 
-The release packages contain the program translated from the Modern Patch's `nfs3.exe` and none of the
-game's data files.
+The ThirdGear AppImage contains neither the game's data nor code translated from its program: the
+translation is made on the player's own PC, from the player's own copy.
 
 Third-party components and what was used from them: `THIRD_PARTY_NOTICES.md`.
 

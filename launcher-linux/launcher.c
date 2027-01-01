@@ -1,0 +1,1046 @@
+/* ThirdGear: the launcher. Finds the player's own copy of the game, sets it up once, keeps the port's
+ * options and starts it. Unofficial; not affiliated with EA. MIT licence, see LICENSE. */
+#define _GNU_SOURCE
+#include <SDL3/SDL.h>
+#include <dirent.h>
+#include <errno.h>
+#include <fcntl.h>
+#include <math.h>
+#include <pwd.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <strings.h>
+#include <sys/stat.h>
+#include <sys/wait.h>
+#include <time.h>
+#include <unistd.h>
+#define STB_IMAGE_IMPLEMENTATION
+#define STBI_ONLY_JPEG
+#define STBI_ONLY_PNG
+#define STB_IMAGE_STATIC
+#include "stb_image.h"
+#include "ui.h"
+#include "music.h"
+#include "setup.h"
+
+#ifndef TG_VERSION
+#define TG_VERSION "dev"
+#endif
+#define VERSION TG_VERSION
+#define WHITE 0xFFFFFFFFu
+#define SOFT  0xDFE3EEFFu
+#define AMBER 0xFFA22EFFu
+#define DARK  0x1D0D12FFu
+#define RED   0xFF7468FFu
+#define GREEN 0x8EE28AFFu
+#define PATCH_URL "https://veg.by/en/projects/nfs3/"
+
+enum { S_HOME, S_FIRST, S_BROWSE, S_SETUP, S_FAILED, S_GFX, S_CTRL, S_TEST, S_FOLDER, S_MUSIC, S_START };
+static int screen = S_HOME, screen_after_browse;
+
+static char here[1024], assets[1100], kit[1100], game_exe[1100], self[1100];
+static char data[1024], home[1024], root[1024], note[400];
+static int root_state;                   /* 0 good, 1 none chosen, 2 not there or not the game, 3 another patch version */
+static SDL_Window *win;
+static int quit, focused = 1;
+
+/* ======== small files ======== */
+typedef struct { char k[40], v[1100]; } KV;
+typedef struct { const char *name; KV kv[64]; int n; } Conf;
+static Conf port = {"port.txt", {{"", ""}}, 0}, mine = {"launcher.txt", {{"", ""}}, 0};
+
+static char *trim(char *s) {
+    char *e;
+    while (*s == ' ' || *s == '\t') s++;
+    e = s + strlen(s);
+    while (e > s && strchr(" \t\r\n", e[-1])) *--e = 0;
+    return s;
+}
+static void conf_load(Conf *c) {
+    char p[1200], l[1400], *q;
+    FILE *f;
+    c->n = 0;
+    snprintf(p, sizeof p, "%s/%s", data, c->name);
+    if (!(f = fopen(p, "r"))) return;
+    while (c->n < 64 && fgets(l, sizeof l, f)) {
+        if (l[0] == '#' || l[0] == ';' || !(q = strchr(l, '='))) continue;
+        *q++ = 0;
+        snprintf(c->kv[c->n].k, sizeof c->kv[0].k, "%s", trim(l));
+        snprintf(c->kv[c->n++].v, sizeof c->kv[0].v, "%s", trim(q));
+    }
+    fclose(f);
+}
+static const char *conf_get(Conf *c, const char *k, const char *def) {
+    int i;
+    for (i = c->n - 1; i >= 0; i--) if (!strcmp(c->kv[i].k, k)) return c->kv[i].v;
+    return def;
+}
+/* the key's line gets the value, or the file a new line; every other line stays as it is */
+static void conf_set(Conf *c, const char *k, const char *v) {
+    char p[1200], t[1210], l[1400], key[1400], *q;
+    FILE *f, *o;
+    int i, done = 0;
+    for (i = c->n - 1; i >= 0 && strcmp(c->kv[i].k, k); i--) ;
+    if (i < 0 && c->n < 64) { i = c->n++; snprintf(c->kv[i].k, sizeof c->kv[i].k, "%s", k); }
+    if (i >= 0) { if (!strcmp(c->kv[i].v, v) && v[0]) return; snprintf(c->kv[i].v, sizeof c->kv[i].v, "%s", v); }
+    snprintf(p, sizeof p, "%s/%s", data, c->name); snprintf(t, sizeof t, "%s.new", p);
+    if (!(o = fopen(t, "w"))) return;
+    if ((f = fopen(p, "r"))) {
+        while (fgets(l, sizeof l, f)) {
+            snprintf(key, sizeof key, "%s", l);
+            if (l[0] != '#' && l[0] != ';' && (q = strchr(key, '=')) && (*q = 0, !strcmp(trim(key), k))) { fprintf(o, "%s = %s\n", k, v); done = 1; continue; }
+            fputs(l, o);
+            if (!strchr(l, '\n')) fputc('\n', o);
+        }
+        fclose(f);
+    }
+    if (!done) fprintf(o, "%s = %s\n", k, v);
+    if (!fclose(o)) rename(t, p);
+}
+static int conf_int(Conf *c, const char *k, int def) { const char *v = conf_get(c, k, NULL); return v && *v ? atoi(v) : def; }
+static void conf_seti(Conf *c, const char *k, int v) { char b[20]; snprintf(b, sizeof b, "%d", v); conf_set(c, k, b); }
+
+static int is_dir(const char *p) { struct stat s; return !stat(p, &s) && S_ISDIR(s.st_mode); }
+static int is_file(const char *p) { struct stat s; return !stat(p, &s) && S_ISREG(s.st_mode); }
+static void parent_of(char *p) { char *s = strrchr(p, '/'); if (s == p) p[1] = 0; else if (s) *s = 0; }
+
+/* name in dir whatever its capitals (the CD has FEDATA): Linux tells them apart */
+static int find_nocase(char *out, size_t n, const char *dir, const char *name) {
+    struct dirent *e;
+    DIR *d;
+    snprintf(out, n, "%s/%s", dir, name);
+    if (!access(out, F_OK)) return 1;
+    if (!(d = opendir(dir))) return 0;
+    while ((e = readdir(d))) if (!strcasecmp(e->d_name, name)) { snprintf(out, n, "%s/%s", dir, e->d_name); closedir(d); return 1; }
+    closedir(d);
+    return 0;
+}
+
+/* ======== the game folder ======== */
+static int exe_right(const char *p) {            /* Modern Patch v1.6.1's nfs3.exe, as src/runtime/core.c checks it */
+    size_t n = 0, i;
+    Uint64 h = 0xcbf29ce484222325ull;
+    Uint8 *d = (Uint8 *)SDL_LoadFile(p, &n);
+    for (i = 0; d && i < n; i++) h = (h ^ d[i]) * 0x100000001b3ull;
+    SDL_free(d);
+    return n == 1698304 && h == 0x43b4c48eea3c5843ull;
+}
+static int folder_state(const char *dir) {
+    char p[1400];
+    if (!dir[0]) return 1;
+    if (!find_nocase(p, sizeof p, dir, "fedata") || !find_nocase(p, sizeof p, dir, "gamedata") || !find_nocase(p, sizeof p, dir, "nfs3.exe")) return 2;
+    return exe_right(p) ? 0 : 3;
+}
+static void folder_load(void) {
+    char p[1200];
+    FILE *f;
+    root[0] = 0;
+    snprintf(p, sizeof p, "%s/gamefolder.txt", data);
+    if ((f = fopen(p, "r"))) { if (!fgets(root, sizeof root, f)) root[0] = 0; fclose(f); root[strcspn(root, "\r\n")] = 0; }
+    root_state = folder_state(root);
+}
+static void after_folder(void);
+static void music_sync(void);
+
+static const char *state_text(int s) {
+    return s == 2 ? "That folder is not the game folder. Pick the one that has nfs3.exe, fedata and gamedata in it."
+         : s == 3 ? "That is the game, but not with Modern Patch v1.6.1. Put that patch in the folder first (it replaces some files), then pick it again."
+         : "";
+}
+/* a folder was picked */
+static void folder_pick(const char *dir) {
+    char p[1400], best[1300] = "";
+    int s = folder_state(dir), t;
+    if (s == 2) {                                 /* perhaps one folder further down */
+        struct dirent *e;
+        DIR *d = opendir(dir);
+        int k = 0;
+        while (d && k < 200 && (e = readdir(d))) {
+            if (e->d_name[0] == '.') continue;
+            snprintf(p, sizeof p, "%s/%s", dir, e->d_name);
+            if (!is_dir(p)) continue;
+            k++; t = folder_state(p);
+            if (t == 0 || (t == 3 && s != 3)) { snprintf(best, sizeof best, "%s", p); s = t; if (!t) break; }
+        }
+        if (d) closedir(d);
+        if (best[0]) dir = best;
+    }
+    if (s) { snprintf(note, sizeof note, "%s", state_text(s)); screen = root_state ? S_FIRST : S_FOLDER; return; }
+    {
+        FILE *f;
+        char *r = realpath(dir, NULL);
+        snprintf(root, sizeof root, "%s", r ? r : dir);
+        free(r);
+        snprintf(p, sizeof p, "%s/gamefolder.txt", data);
+        if ((f = fopen(p, "w"))) { fprintf(f, "%s\n", root); fclose(f); }
+    }
+    root_state = 0; note[0] = 0;
+    music_sync();                                 /* the song starts right here */
+    after_folder();
+}
+
+static void begin_setup(void) {
+    char p[1400];
+    find_nocase(p, sizeof p, root, "nfs3.exe");
+    setup_begin(kit, data, p);
+    screen = S_SETUP;
+}
+static void after_folder(void) {
+    if (setup_ready(kit, data)) screen = S_HOME; else begin_setup();
+}
+
+/* ======== other programs: with the player's own home, also in a portable AppImage ======== */
+static void run_desktop(const char *prog, const char *arg) {
+    pid_t pid = fork();
+    if (pid > 0) { waitpid(pid, NULL, 0); return; }
+    if (pid < 0) return;
+    if (fork()) _exit(0);
+    setsid();
+    setenv("HOME", home, 1);
+    if (getenv("APPIMAGE")) unsetenv("XDG_CONFIG_HOME");
+    { int n = open("/dev/null", O_RDWR); if (n >= 0) { dup2(n, 1); dup2(n, 2); } }
+    execlp(prog, prog, arg, (char *)NULL);
+    _exit(127);
+}
+
+/* ======== sound ======== */
+static int muted;
+static const struct { const char *id, *name; } track[] = {
+    {"lostrock", "Lost Canyons, rock"}, {"losttech", "Lost Canyons, techno"}, {"homerock", "Hometown, rock"}, {"hometech", "Hometown, techno"},
+    {"alpirock", "Rocky Pass, rock"}, {"alpitech", "Rocky Pass, techno"}, {"atlarock", "Atlantica, rock"}, {"atlatech", "Atlantica, techno"},
+    {"emprrock", "Empire City, rock"}, {"emprtech", "Empire City, techno"},
+    {"show1", "Showcase 1"}, {"show2", "Showcase 2"}, {"show3", "Showcase 3"}, {"show4", "Showcase 4"}, {"show5", "Showcase 5"}, {"show6", "Showcase 6"}, {"show7", "Showcase 7"},
+};
+#define NTRACK ((int)(sizeof track / sizeof track[0]))
+static int track_now(void) { const char *t = conf_get(&mine, "track", "lostrock"); int i; for (i = 0; i < NTRACK; i++) if (!strcmp(t, track[i].id)) return i; return 0; }
+static int own_music(void) { const char *d = conf_get(&mine, "music_folder", ""); return !strcmp(conf_get(&mine, "music", "game"), "own") && d[0] && is_dir(d); }
+
+static void music_sync(void) {
+    char p[1400], q[1500];
+    muted = conf_int(&mine, "mute", 0);
+    music_volume((float)conf_int(&mine, "volume", 50) / 100.0f * 1.4f);
+    if (own_music()) music_play(2, conf_get(&mine, "music_folder", ""), "");
+    else if (!root_state) {
+        int k = track_now(), ok;
+        ok = find_nocase(p, sizeof p, root, "gamedata") && (snprintf(q, sizeof q, "%s", p), find_nocase(p, sizeof p, q, "audio"))
+             && (snprintf(q, sizeof q, "%s", p), find_nocase(p, sizeof p, q, "pc"));
+        if (ok) { char f[40]; snprintf(q, sizeof q, "%s", p); snprintf(f, sizeof f, "%s.mus", track[k].id); ok = find_nocase(p, sizeof p, q, f); }
+        if (ok) { p[strlen(p) - 4] = 0; music_play(1, p, track[k].name); } else music_play(0, "", "");
+    } else music_play(0, "", "");
+    music_on(!muted, 700);
+}
+static void toggle_mute(void) { muted = !muted; conf_seti(&mine, "mute", muted); music_on(!muted, 250); }
+
+/* ======== controllers ======== */
+#define MAXP 8
+static SDL_Gamepad *pads[MAXP];
+static int npads, testpad, use_pad;      /* use_pad: the last thing touched was a controller: its buttons are shown */
+static SDL_GamepadType glyph_type;
+static char last_press[60];
+
+static int steam_double(SDL_JoystickID id) {     /* as src/platform/pc/input_sdl.c */
+    int i, n = 0, r = 0;
+    SDL_JoystickID *a;
+    if (SDL_GetJoystickVendorForID(id) != 0x28de || SDL_GetJoystickProductForID(id) != 0x11ff) return 0;
+    a = SDL_GetGamepads(&n);
+    for (i = 0; a && i < n; i++) if (a[i] != id && SDL_GetJoystickVendorForID(a[i]) == 0x28de && SDL_GetJoystickProductForID(a[i]) != 0x11ff) r = 1;
+    SDL_free(a);
+    return r;
+}
+static void pads_scan(void) {
+    int i, n = 0;
+    SDL_JoystickID *a;
+    for (i = 0; i < npads; i++) SDL_CloseGamepad(pads[i]);
+    npads = 0;
+    a = SDL_GetGamepads(&n);
+    for (i = 0; a && i < n && npads < MAXP; i++) if (!steam_double(a[i]) && (pads[npads] = SDL_OpenGamepad(a[i]))) npads++;
+    SDL_free(a);
+    if (testpad >= npads) testpad = 0;
+}
+static const char *btn_name(SDL_Gamepad *p, int b) {
+    switch (p ? SDL_GetGamepadButtonLabel(p, (SDL_GamepadButton)b) : SDL_GAMEPAD_BUTTON_LABEL_UNKNOWN) {
+    case SDL_GAMEPAD_BUTTON_LABEL_A: return "A"; case SDL_GAMEPAD_BUTTON_LABEL_B: return "B";
+    case SDL_GAMEPAD_BUTTON_LABEL_X: return "X"; case SDL_GAMEPAD_BUTTON_LABEL_Y: return "Y";
+    case SDL_GAMEPAD_BUTTON_LABEL_CROSS: return "Cross"; case SDL_GAMEPAD_BUTTON_LABEL_CIRCLE: return "Circle";
+    case SDL_GAMEPAD_BUTTON_LABEL_SQUARE: return "Square"; case SDL_GAMEPAD_BUTTON_LABEL_TRIANGLE: return "Triangle";
+    default: break;
+    }
+    switch (b) {
+    case SDL_GAMEPAD_BUTTON_SOUTH: return "A"; case SDL_GAMEPAD_BUTTON_EAST: return "B"; case SDL_GAMEPAD_BUTTON_WEST: return "X"; case SDL_GAMEPAD_BUTTON_NORTH: return "Y";
+    case SDL_GAMEPAD_BUTTON_BACK: return "View"; case SDL_GAMEPAD_BUTTON_GUIDE: return "Guide"; case SDL_GAMEPAD_BUTTON_START: return "Menu";
+    case SDL_GAMEPAD_BUTTON_LEFT_STICK: return "Left stick click"; case SDL_GAMEPAD_BUTTON_RIGHT_STICK: return "Right stick click";
+    case SDL_GAMEPAD_BUTTON_LEFT_SHOULDER: return "Left bumper"; case SDL_GAMEPAD_BUTTON_RIGHT_SHOULDER: return "Right bumper";
+    case SDL_GAMEPAD_BUTTON_DPAD_UP: return "D-pad up"; case SDL_GAMEPAD_BUTTON_DPAD_DOWN: return "D-pad down";
+    case SDL_GAMEPAD_BUTTON_DPAD_LEFT: return "D-pad left"; case SDL_GAMEPAD_BUTTON_DPAD_RIGHT: return "D-pad right";
+    case SDL_GAMEPAD_BUTTON_MISC1: return "Extra button"; case SDL_GAMEPAD_BUTTON_TOUCHPAD: return "Touchpad click";
+    case SDL_GAMEPAD_BUTTON_RIGHT_PADDLE1: return "Back button R4"; case SDL_GAMEPAD_BUTTON_LEFT_PADDLE1: return "Back button L4";
+    case SDL_GAMEPAD_BUTTON_RIGHT_PADDLE2: return "Back button R5"; case SDL_GAMEPAD_BUTTON_LEFT_PADDLE2: return "Back button L5";
+    default: return "Another button";
+    }
+}
+
+/* ======== what the person does, in one frame ======== */
+enum { N_UP = 1, N_DOWN = 2, N_LEFT = 4, N_RIGHT = 8, N_OK = 16, N_BACK = 32 };
+static unsigned nav;
+static float mx = -1, my = -1, wheel;
+static int clicked, mouse_moved;
+static int focus, count, focus_screen = -1, focus_set;
+static float scroll, scroll_to;
+
+static int hover(float x, float y, float w, float h) { return mx >= x && mx < x + w && my >= y && my < y + h; }
+static int item(float x, float y, float w, float h, int *focused_out) {      /* one thing that can be chosen; 1 when it was */
+    int id = count++, f;
+    if (!use_pad && mouse_moved && hover(x, y, w, h)) focus = id;
+    f = focus == id;
+    *focused_out = f;
+    return (f && (nav & N_OK)) || (clicked && hover(x, y, w, h));
+}
+static int button(float x, float y, float w, float h, float size, const char *s, int main_) {
+    int f, r = item(x, y, w, h, &f), heavy = main_ == 1;
+    if (main_ == 1) rrect(x, y, w, h, 10, f ? 0xFFB554FF : AMBER);
+    else { rrect(x, y, w, h, 10, f ? 0x26222AE6 : 0x08080A9E); rring(x, y, w, h, 10, f ? 2.5f : 1, f ? AMBER : 0xFFFFFF47); }
+    if (main_ == 1 && f) rring(x - 4, y - 4, w + 8, h + 8, 13, 2.5f, WHITE);
+    text(heavy ? F_TITLE : F_HEAD, size, x + (w < 200 ? 20 : 28), y + (h - size * 1.2f) / 2, heavy ? DARK : WHITE, s);
+    return r;
+}
+
+/* ======== pictures ======== */
+static SDL_Texture *bg[3];
+static int bgw = 1, bgh = 1;
+static SDL_Texture *load_tex(const char *name) {
+    char p[1300];
+    int w, h, n;
+    SDL_Texture *t;
+    unsigned char *d;
+    snprintf(p, sizeof p, "%s/%s", assets, name);
+    if (!(d = stbi_load(p, &w, &h, &n, 4))) return NULL;
+    t = SDL_CreateTexture(ren, SDL_PIXELFORMAT_RGBA32, SDL_TEXTUREACCESS_STATIC, w, h);
+    SDL_UpdateTexture(t, NULL, d, w * 4);
+    SDL_SetTextureBlendMode(t, SDL_BLENDMODE_BLEND);
+    SDL_SetTextureScaleMode(t, SDL_SCALEMODE_LINEAR);
+    stbi_image_free(d);
+    bgw = w; bgh = h;
+    return t;
+}
+static float lamp(float t) { return t < 0 || t > 1 ? 0 : SDL_min(1, SDL_min(t / .14f, (1 - t) / .3f)); }
+
+static void background(void) {
+    float W = LW * S, H = LH * S, k = SDL_max(W / (float)bgw, H / (float)bgh), t;
+    SDL_FRect r = {W - (float)bgw * k, (H - (float)bgh * k) / 2, (float)bgw * k, (float)bgh * k};
+    r.x = (W - r.w) * .65f;
+    SDL_SetRenderDrawColor(ren, 8, 8, 10, 255);
+    SDL_RenderClear(ren);
+    if (bg[0]) SDL_RenderTexture(ren, bg[0], NULL, &r);
+    if (conf_int(&mine, "lights", 1)) {
+        t = (float)(SDL_GetTicks() % 1400) / 700.0f;
+        if (bg[1] && lamp(t) > 0) { SDL_SetTextureAlphaModFloat(bg[1], lamp(t)); SDL_RenderTexture(ren, bg[1], NULL, &r); }
+        if (bg[2] && lamp(t - 1) > 0) { SDL_SetTextureAlphaModFloat(bg[2], lamp(t - 1)); SDL_RenderTexture(ren, bg[2], NULL, &r); }
+    }
+    shade(0, LW * .5f, .62f, 0);
+}
+
+static void speaker(float x, float y, int off, Uint32 c) {       /* about 40 wide, 32 high */
+    rrect(x, y + 10, 10, 12, 1.5f, c);
+    tri(x + 6, y + 16, x + 20, y + 2, x + 20, y + 30, c);
+    if (off) { line(x + 27, y + 9, x + 41, y + 23, 3.4f, c); line(x + 41, y + 9, x + 27, y + 23, 3.4f, c); }
+    else {
+        int i, k;
+        for (k = 0; k < 2; k++) for (i = -4; i < 4; i++) {
+            float r = k ? 21 : 13, a = (float)i * .2f, b = (float)(i + 1) * .2f;
+            line(x + 18 + cosf(a) * r, y + 16 + sinf(a) * r, x + 18 + cosf(b) * r, y + 16 + sinf(b) * r, 3.2f, c);
+        }
+    }
+}
+
+static void keycap(float x, float y, const char *s, float *w) {
+    float tw = text_w(F_BOLD, 15, s), W = SDL_max(tw + 16, 28);
+    rrect(x, y, W, 26, 6, 0xFFFFFF24); rring(x, y, W, 26, 6, 1, 0xFFFFFF70);
+    text(F_BOLD, 15, x + (W - tw) / 2, y + 4, WHITE, s);
+    *w = W;
+}
+static SDL_Gamepad *pad0(void) { return npads ? pads[0] : NULL; }
+
+/* drawn last on every screen, so that it is also last in the list (up from the top reaches it) */
+static void mute_button(void) {
+    float w = 132, h = 72, x = LW - 56 - w, y = 48, k;
+    int f;
+    if (item(x, y, w, h, &f)) toggle_mute();
+    rrect(x, y, w, h, 12, f ? 0x26222AE6 : 0x08080AB4);
+    rring(x, y, w, h, 12, f ? 2.5f : 1, f ? AMBER : 0xFFFFFF47);
+    speaker(x + 22, y + 20, muted, muted ? RED : WHITE);
+    keycap(x + w - 22 - (use_pad && strlen(btn_name(pad0(), SDL_GAMEPAD_BUTTON_NORTH)) > 1 ? 40 : 24), y + 23, use_pad ? (strlen(btn_name(pad0(), SDL_GAMEPAD_BUTTON_NORTH)) > 1 ? "Tri" : btn_name(pad0(), SDL_GAMEPAD_BUTTON_NORTH)) : "M", &k);
+    text_r(F_TEXT, 14, x + w - 2, y + h + 6, SOFT, muted ? "Sound is off" : "Mute");
+}
+static void hints(int back, int change) {
+    float x = 72, y = LH - 44, w;
+    SDL_Gamepad *p = pad0();
+    keycap(x, y, use_pad ? btn_name(p, SDL_GAMEPAD_BUTTON_SOUTH) : "Enter", &w); x += w + 8; x += text(F_TEXT, 15, x, y + 4, SOFT, "Select") + 22;
+    if (back) { keycap(x, y, use_pad ? btn_name(p, SDL_GAMEPAD_BUTTON_EAST) : "Esc", &w); x += w + 8; x += text(F_TEXT, 15, x, y + 4, SOFT, "Back") + 22; }
+    if (change) { keycap(x, y, use_pad ? "D-pad" : "Left / Right", &w); x += w + 8; text(F_TEXT, 15, x, y + 4, SOFT, "Change"); }
+}
+
+/* ======== list pages: rows with a value that left and right change ======== */
+#define PX 72.0f
+#define PW 660.0f
+#define PY 128.0f
+#define RH 46.0f
+static float row_y, page_h;
+static const char *help;
+static void page_begin(const char *title) {
+    text(F_TITLE, 60, PX, 40, WHITE, title);
+    page_h = LH - PY - 128;
+    rrect(PX - 16, PY - 12, PW + 32, page_h + 24, 14, 0x08080AC4);
+    row_y = PY - scroll; help = "";
+    { SDL_Rect c = {(int)((PX - 16) * S), (int)(PY * S), (int)((PW + 32) * S), (int)(page_h * S)}; SDL_SetRenderClipRect(ren, &c); }
+}
+/* returns -1, +1 for a change, 2 for "chosen", 0 for nothing; val NULL: a plain button row */
+static int row(const char *label, const char *val, const char *h, int arrows) {
+    float y = row_y, x = PX, vis = y > PY - RH && y < PY + page_h;
+    int f = 0, r = 0, ok;
+    float save = my;
+    if (my < PY || my >= PY + page_h) my = -1000;
+    ok = item(x, y, PW, RH - 4, &f);
+    if (f) {
+        help = h;
+        if (use_pad || !mouse_moved) {             /* keep it in view */
+            if (y < PY) scroll_to = SDL_max(0, scroll + y - PY);
+            if (y + RH > PY + page_h) scroll_to = scroll + y + RH - PY - page_h;
+        }
+        if (arrows && nav & N_LEFT) r = -1;
+        if (arrows && nav & N_RIGHT) r = 1;
+    }
+    if (ok && !r) r = arrows ? (clicked && hover(x + 300, y, 60, RH) ? -1 : 1) : 2;
+    if (vis) {
+        if (f) { rrect(x, y, PW, RH - 4, 8, 0xFFFFFF1F); rrect(x, y + 6, 4, RH - 16, 2, AMBER); }
+        text(F_HEAD, 24, x + 18, y + 7, WHITE, label);
+        if (val && arrows) {
+            Uint32 c = f ? AMBER : 0xFFFFFF8C;
+            float cy = y + (RH - 4) / 2;
+            tri(x + 322, cy, x + 332, cy - 8, x + 332, cy + 8, c); tri(x + PW - 20, cy, x + PW - 30, cy - 8, x + PW - 30, cy + 8, c);
+            text_c(F_BOLD, 18, x + (322 + PW - 20) / 2, y + 10, WHITE, val);
+        } else if (val) text_r(F_TEXT, 17, x + PW - 20, y + 11, SOFT, val);
+    }
+    my = save;
+    row_y += RH;
+    return r;
+}
+static void page_end(void) {
+    float total = row_y + scroll - PY, over = SDL_max(0, total - page_h);
+    SDL_SetRenderClipRect(ren, NULL);
+    if (wheel != 0 && hover(PX, PY, PW, page_h)) scroll_to -= wheel * 60;
+    scroll_to = SDL_clamp(scroll_to, 0, over);
+    scroll += (scroll_to - scroll) * .3f;
+    if (SDL_fabsf(scroll_to - scroll) < .5f) scroll = scroll_to;
+    if (over > 0) { float th = page_h * page_h / total; rrect(PX + PW + 4, PY + (page_h - th) * (scroll / over), 5, th, 2, 0xFFFFFF66); }
+    text_wrap(F_TEXT, 16, PX, LH - 108, PW, SOFT, help);
+    if (button(PX + PW - 120, 56, 120, 44, 22, "Back", 0)) nav |= N_BACK;
+    mute_button();
+    hints(1, screen != S_BROWSE && screen != S_FOLDER);
+}
+static int step(int i, int d, int n) { return (i + d + n) % n; }
+typedef struct { const char *v, *name; } Opt;
+static void choice(Conf *c, const char *label, const char *key, const char *def, const Opt *o, int n, const char *h) {
+    const char *v = conf_get(c, key, def);
+    int i, k = -1, r;
+    for (i = 0; i < n; i++) if (!strcasecmp(v, o[i].v)) k = i;
+    r = row(label, k < 0 ? v : o[k].name, h, 1);
+    if (r) conf_set(c, key, o[k < 0 ? 0 : step(k, r > 0 ? 1 : -1, n)].v);
+}
+#define CHOICE(c, l, k, d, h, ...) do { static const Opt o_[] = {__VA_ARGS__}; choice(c, l, k, d, o_, (int)(sizeof o_ / sizeof o_[0]), h); } while (0)
+#define ONOFF {"0", "Off"}, {"1", "On"}
+
+/* ======== options ======== */
+static Opt res[40];
+static char res_s[40][2][32];
+static int nres;
+static void res_list(void) {
+    static const int std[][2] = {{1280, 720}, {1280, 800}, {1366, 768}, {1600, 900}, {1920, 1080}, {1920, 1200}, {2560, 1080}, {2560, 1440}, {2560, 1600}, {3440, 1440}, {3840, 2160}};
+    const SDL_DisplayMode *dm = SDL_GetDesktopDisplayMode(SDL_GetPrimaryDisplay());
+    int w = dm ? (int)((float)dm->w * dm->pixel_density + .5f) : 1920, h = dm ? (int)((float)dm->h * dm->pixel_density + .5f) : 1080, i;
+    nres = 0;
+    snprintf(res_s[0][1], 32, "Your screen's (%d x %d)", w, h); res[nres].v = "auto"; res[nres++].name = res_s[0][1];
+    for (i = 0; i < (int)(sizeof std / sizeof std[0]); i++) if (std[i][0] <= w && std[i][1] <= h) {
+        snprintf(res_s[nres][0], 32, "%dx%d", std[i][0], std[i][1]); snprintf(res_s[nres][1], 32, "%d x %d", std[i][0], std[i][1]);
+        res[nres].v = res_s[nres][0]; res[nres].name = res_s[nres][1]; nres++;
+    }
+}
+static void ensure_port(void) {                    /* the game itself writes port.txt, with its explanations */
+    char p[1200];
+    snprintf(p, sizeof p, "%s/port.txt", data);
+    if (!is_file(p)) {
+        pid_t pid = fork();
+        int st;
+        if (!pid) { execl(game_exe, game_exe, "--data", data, "--write-config", (char *)NULL); _exit(127); }
+        if (pid > 0) waitpid(pid, &st, 0);
+    }
+    conf_load(&port);
+}
+static int sure;
+
+static void scr_gfx(void) {
+    page_begin("Graphics and sound");
+    choice(&port, "Resolution", "resolution", "auto", res, nres, "How sharp races are. A lower one runs faster on weak graphics.");
+    CHOICE(&port, "Full screen", "fullscreen", "0", "Start in full screen. Alt+Enter switches while you play.", ONOFF);
+    CHOICE(&port, "Picture shape", "aspect", "16:9", "Widescreen shows more to the sides. 4:3 is the original picture.", {"16:9", "Widescreen"}, {"4:3", "Original 4:3"});
+    CHOICE(&port, "Edge smoothing", "antialias", "4", "Smooths jagged edges. Turn it down if races are not smooth.", {"0", "Off"}, {"2", "2x"}, {"4", "4x"}, {"8", "8x"});
+    CHOICE(&port, "Road sharpness", "anisotropy", "16", "Keeps the road sharp in the distance.", {"1", "Lowest"}, {"2", "2x"}, {"4", "4x"}, {"8", "8x"}, {"16", "Highest"});
+    CHOICE(&port, "Smooth distance", "mipmaps", "1", "On stops far scenery from shimmering. Off is the original look.", ONOFF);
+    CHOICE(&port, "FPS counter", "fps_counter", "0", "Shows frames per second in the corner. F11 switches it while you play.", ONOFF);
+    CHOICE(&port, "3D sound", "sound_3d", "1", "Lets you choose 3D sound in the game's own sound menu.", ONOFF);
+    CHOICE(&port, "Speakers", "sound_channels", "0", "For 3D sound. Automatic follows your system.", {"0", "Automatic"}, {"2", "Stereo"}, {"4", "Quad"}, {"6", "5.1"}, {"8", "7.1"});
+    CHOICE(&port, "Language", "language", "game", "The game's text. Speech follows when your copy has it.", {"game", "As your copy"}, {"english", "English"}, {"german", "German"}, {"french", "French"}, {"spanish", "Spanish"}, {"italian", "Italian"}, {"swedish", "Swedish"});
+    if (row("Menu music", "Choose", "The song this launcher plays, its volume, or your own music.", 0)) { screen = S_MUSIC; return; }
+    CHOICE(&mine, "Police lights", "lights", "1", "The flashing lights behind this menu.", ONOFF);
+    CHOICE(&mine, "Skip this launcher", "skip", "0", "Goes straight into the game next time. Press any button or key while it starts to get this launcher back.", ONOFF);
+    if (row("Saves folder", "Open", "Your saves, records, replays and settings.", 0)) run_desktop("xdg-open", data);
+    if (row(sure ? "Press again to reset" : "Reset settings", "", "Puts graphics, sound and controller settings back to the start. Saves are kept.", 0)) {
+        if (sure++) { char p[1200]; snprintf(p, sizeof p, "%s/port.txt", data); unlink(p); ensure_port(); sure = 0; }
+    }
+    if (nav & (N_UP | N_DOWN)) sure = 0;
+    page_end();
+}
+
+static void pick_folder(int after);
+static void scr_music(void) {
+    char v[300];
+    int r, k = track_now(), own = own_music(), vol = conf_int(&mine, "volume", 50);
+    page_begin("Menu music");
+    if (row("Music", muted ? "Off" : "On", "Also the M key, or the top face button of a controller.", 1)) toggle_mute();
+    snprintf(v, sizeof v, "%d%%", vol);
+    if ((r = row("Volume", v, "Only for this launcher. The game has its own volume.", 1))) { vol = SDL_clamp(vol + (r > 0 ? 10 : -10), 10, 100); conf_seti(&mine, "volume", vol); music_sync(); }
+    if ((r = row("Song", own ? "From your folder" : track[k].name, "The game's own songs, played from your game folder.", 1))) {
+        conf_set(&mine, "music", "game");
+        if (!own) conf_set(&mine, "track", track[step(k, r > 0 ? 1 : -1, NTRACK)].id);
+        music_sync();
+    }
+    if (row("Use my own music", own ? "Change folder" : "Choose folder", "Plays the MP3, OGG, FLAC and WAV files of a folder, in any order.", 0)) { pick_folder(S_MUSIC); return; }
+    if (own && row("Next song", "", "", 0)) music_next();
+    if (own) { music_name(v, sizeof v); if (v[0]) text_cut(F_TEXT, 17, PX + 18, row_y + 12, PW - 40, AMBER, v); }
+    else if (note[0]) text_wrap(F_TEXT, 17, PX + 18, row_y + 12, PW - 40, RED, note);
+    page_end();
+}
+
+static void scr_ctrl(void) {
+    static const char *const bk[4] = {"back_r4", "back_l4", "back_r5", "back_l5"}, *const bl[4] = {"Back button R4", "Back button L4", "Back button R5", "Back button L5"},
+                      *const bd[4] = {"shift_up", "shift_down", "lights", "horn"};
+    static const Opt act[] = {{"shift_up", "Shift up"}, {"shift_down", "Shift down"}, {"handbrake", "Handbrake"}, {"camera", "Camera"}, {"horn", "Horn / siren"},
+                              {"reset_car", "Reset car"}, {"look_behind", "Look behind"}, {"lights", "Headlights"}, {"spike_strip", "Spike strip"}, {"none", "Nothing"}};
+    char v[200];
+    int i;
+    page_begin("Controllers");
+    snprintf(v, sizeof v, "%s", npads ? SDL_GetGamepadName(pads[testpad]) ? SDL_GetGamepadName(pads[testpad]) : "Controller" : "None connected");
+    if (text_w(F_TEXT, 17, v) > 380) { v[38] = 0; }
+    i = row("Connected", v, npads > 1 ? "More than one is connected: left and right choose which one to test." : npads ? "" : "Plug one in or switch it on; it shows up here by itself.", npads > 1);
+    if (i && npads > 1) testpad = step(testpad, i > 0 ? 1 : -1, npads);
+    if (row("Test buttons and rumble", npads ? "Start" : "", "Shows every button, stick and trigger as you press it.", 0) && npads) { screen = S_TEST; last_press[0] = 0; return; }
+    CHOICE(&port, "Rumble", "rumble", "high", "Bumps, skids and crashes felt in the controller.", {"off", "Off"}, {"low", "Low"}, {"high", "High"});
+    for (i = 0; i < 4; i++) choice(&port, bl[i], bk[i], bd[i], act, 10, "For controllers with buttons on the back: Steam Controller, Steam Deck, Xbox Elite, DualSense Edge.");
+    CHOICE(&port, "Wheel: turn for full lock", "wheel_lock", "270", "Steering wheels: how far you turn, side to side, for full steering. Only used with the wheel's range set below.", {"180", "180 degrees"}, {"270", "270 degrees"}, {"360", "360 degrees"}, {"540", "540 degrees"}, {"900", "900 degrees"});
+    CHOICE(&port, "Wheel: its own range", "wheel_rotation", "0", "How far your wheel can turn. As the original uses all of it.", {"0", "As the original"}, {"270", "270 degrees"}, {"540", "540 degrees"}, {"900", "900 degrees"}, {"1080", "1080 degrees"});
+    CHOICE(&port, "Wheel: force", "wheel_force", "100", "How strongly a steering wheel pushes back.", {"0", "Off"}, {"50", "50%"}, {"100", "100%"}, {"150", "150%"}, {"200", "200%"});
+    CHOICE(&port, "Wheel: flip force", "wheel_invert", "0", "Turn this on if the wheel pushes the wrong way.", ONOFF);
+    page_end();
+}
+
+/* ======== the controller test ======== */
+static void tkey(float x, float y, float w, float h, const char *s, int on, int has) {
+    if (!has) return;
+    rrect(x, y, w, h, SDL_min(w, h) / 2 > 12 ? 10 : 6, on ? AMBER : 0xFFFFFF1A); rring(x, y, w, h, SDL_min(w, h) / 2 > 12 ? 10 : 6, 1, on ? AMBER : 0xFFFFFF59);
+    text_c(F_BOLD, 15, x + w / 2, y + (h - 18) / 2, on ? DARK : WHITE, s);
+}
+static void tstick(float cx, float cy, float ax, float ay, int on) {
+    disc(cx, cy, 52, 0xFFFFFF14); rring(cx - 52, cy - 52, 104, 104, 52, 1, 0xFFFFFF59);
+    disc(cx + ax * 34, cy + ay * 34, 22, on ? AMBER : WHITE);
+}
+static void scr_test(void) {
+    static Uint64 held, shook;
+    SDL_Gamepad *p = npads ? pads[testpad] : NULL;
+    float x = PX, y = 128, W = 760, lt, rt;
+    int i;
+    nav = 0;
+    if (!p) { screen = S_CTRL; return; }
+#define B(b) SDL_GetGamepadButton(p, SDL_GAMEPAD_BUTTON_##b)
+#define H(b) SDL_GamepadHasButton(p, SDL_GAMEPAD_BUTTON_##b)
+#define A(a) ((float)SDL_GetGamepadAxis(p, SDL_GAMEPAD_AXIS_##a) / 32767.0f)
+    lt = A(LEFT_TRIGGER); rt = A(RIGHT_TRIGGER);
+    text(F_TITLE, 60, PX, 40, WHITE, "Controller test");
+    rrect(x - 16, y - 12, W + 32, 470, 14, 0x08080AC4);
+    text_cut(F_HEAD, 24, x + 12, y, 460, WHITE, SDL_GetGamepadName(p) ? SDL_GetGamepadName(p) : "Controller");
+    text_r(F_TEXT, 16, x + W - 12, y + 5, AMBER, last_press);
+    for (i = 0; i < 2; i++) {                     /* triggers */
+        float v = i ? rt : lt, bx = i ? x + W - 212 : x + 12;
+        rrect(bx, y + 46, 200, 26, 8, 0xFFFFFF1A);
+        if (v > .02f) rrect(i ? bx + 200 - 200 * v : bx, y + 46, SDL_max(200 * v, 10), 26, 8, AMBER);
+        text_c(F_BOLD, 15, bx + 100, y + 50, v > .5f ? DARK : WHITE, i ? "Right trigger" : "Left trigger");
+    }
+    tkey(x + 12, y + 84, 200, 30, "Left bumper", B(LEFT_SHOULDER), H(LEFT_SHOULDER));
+    tkey(x + W - 212, y + 84, 200, 30, "Right bumper", B(RIGHT_SHOULDER), H(RIGHT_SHOULDER));
+    tkey(x + 262, y + 84, 72, 30, "View", B(BACK), H(BACK)); tkey(x + 344, y + 84, 72, 30, "Guide", B(GUIDE), H(GUIDE)); tkey(x + 426, y + 84, 72, 30, "Menu", B(START), H(START));
+    tkey(x + 344, y + 122, 72, 30, "Extra", B(MISC1), H(MISC1));
+    { float cx = x + 72, cy = y + 190; tkey(cx - 17, cy - 52, 34, 34, "", B(DPAD_UP), 1); tkey(cx - 17, cy + 18, 34, 34, "", B(DPAD_DOWN), 1); tkey(cx - 52, cy - 17, 34, 34, "", B(DPAD_LEFT), 1); tkey(cx + 18, cy - 17, 34, 34, "", B(DPAD_RIGHT), 1); }
+    { float cx = x + W - 72, cy = y + 190;
+      const char *n[4] = {btn_name(p, 3), btn_name(p, 0), btn_name(p, 2), btn_name(p, 1)};
+      for (i = 0; i < 4; i++) if (strlen(n[i]) > 1) n[i] = i == 0 ? "Tri" : i == 1 ? "×" : i == 2 ? "Sq" : "O";
+      tkey(cx - 19, cy - 58, 38, 38, n[0], B(NORTH), 1); tkey(cx - 19, cy + 20, 38, 38, n[1], B(SOUTH), 1); tkey(cx - 58, cy - 19, 38, 38, n[2], B(WEST), 1); tkey(cx + 20, cy - 19, 38, 38, n[3], B(EAST), 1); }
+    tstick(x + 232, y + 200, A(LEFTX), A(LEFTY), B(LEFT_STICK)); tstick(x + W - 232, y + 200, A(RIGHTX), A(RIGHTY), B(RIGHT_STICK));
+    text_c(F_TEXT, 13, x + 232, y + 256, SOFT, "Left stick"); text_c(F_TEXT, 13, x + W - 232, y + 256, SOFT, "Right stick");
+    {                                             /* touch pads: where the fingers are */
+        int n = SDL_GetNumGamepadTouchpads(p), k;
+        for (i = 0; i < n && i < 2; i++) {
+            float w = n > 1 ? 130 : 210, h = 100, tx = n > 1 ? (i ? x + W / 2 + 12 : x + W / 2 - 142) : x + W / 2 - 105, ty = y + 290;
+            rrect(tx, ty, w, h, 10, B(TOUCHPAD) ? 0xFFA22E66 : 0xFFFFFF14); rring(tx, ty, w, h, 10, 1, 0xFFFFFF59);
+            for (k = 0; k < SDL_GetNumGamepadTouchpadFingers(p, i); k++) {
+                bool down; float fx, fy, pr;
+                if (SDL_GetGamepadTouchpadFinger(p, i, k, &down, &fx, &fy, &pr) && down) disc(tx + 8 + fx * (w - 16), ty + 8 + fy * (h - 16), 8, AMBER);
+            }
+        }
+        if (n) text_c(F_TEXT, 13, x + W / 2, y + 394, SOFT, n > 1 ? "Trackpads" : "Touchpad");
+    }
+    tkey(x + 12, y + 290, 190, 34, "Back L4", B(LEFT_PADDLE1), H(LEFT_PADDLE1)); tkey(x + 12, y + 332, 190, 34, "Back L5", B(LEFT_PADDLE2), H(LEFT_PADDLE2));
+    tkey(x + W - 202, y + 290, 190, 34, "Back R4", B(RIGHT_PADDLE1), H(RIGHT_PADDLE1)); tkey(x + W - 202, y + 332, 190, 34, "Back R5", B(RIGHT_PADDLE2), H(RIGHT_PADDLE2));
+    text(F_TEXT, 16, x + 12, y + 418, SOFT, SDL_GetBooleanProperty(SDL_GetGamepadProperties(p), SDL_PROP_GAMEPAD_CAP_RUMBLE_BOOLEAN, false)
+         ? "Squeeze the triggers to feel the rumble: left is the heavy one, right the light one." : "This controller reports no rumble.");
+    if (SDL_GetTicks() - shook > 50) { shook = SDL_GetTicks(); SDL_RumbleGamepad(p, (Uint16)(SDL_max(0, lt) * 65535), (Uint16)(SDL_max(0, rt) * 65535), 150); }
+    if (!B(EAST)) held = 0; else if (!held) held = SDL_GetTicks();
+    {
+        float q = held ? (float)(SDL_GetTicks() - held) / 900.0f : 0;
+        if (button(PX, LH - 100, 300, 48, 22, "", 0) || q >= 1) { SDL_RumbleGamepad(p, 0, 0, 0); held = 0; screen = S_CTRL; }
+        if (q > 0) rrect(PX + 2, LH - 98, SDL_min(1, q) * 296, 44, 8, 0xFFA22E88);
+        { char t[80]; snprintf(t, sizeof t, "Hold %s to go back", btn_name(p, SDL_GAMEPAD_BUTTON_EAST)); text(F_HEAD, 22, PX + 24, LH - 90, WHITE, t); }
+    }
+    mute_button();
+#undef B
+#undef H
+#undef A
+}
+
+/* ======== picking a folder: the desktop's own window, or the list here (controllers, Game Mode) ======== */
+static SDL_Mutex *dlg_m;
+static char dlg_dir[1024];
+static int dlg_state;                              /* 1 waiting, 2 picked, 3 cancelled, 4 there is none */
+static char br_dir[1024], br_name[400][256];
+static int br_n, br_ok;
+
+static int by_name(const void *a, const void *b) { return strcasecmp((const char *)a, (const char *)b); }
+static void browse(const char *dir) {
+    struct dirent *e;
+    char p[1400];
+    DIR *d = opendir(dir);
+    if (!d) return;
+    if (dir != br_dir) snprintf(br_dir, sizeof br_dir, "%s", dir);
+    br_n = 0;
+    while (br_n < 400 && (e = readdir(d))) {
+        if (e->d_name[0] == '.') continue;
+        snprintf(p, sizeof p, "%s/%s", br_dir, e->d_name);
+        if (is_dir(p)) snprintf(br_name[br_n++], sizeof br_name[0], "%s", e->d_name);
+    }
+    closedir(d);
+    qsort(br_name, (size_t)br_n, sizeof br_name[0], by_name);
+    br_ok = screen_after_browse == S_MUSIC ? music_folder_has_songs(br_dir) : find_nocase(p, sizeof p, br_dir, "nfs3.exe");
+    scroll = scroll_to = 0; focus = br_ok ? 0 : 1; focus_set = 1;
+}
+static void SDLCALL dlg_done(void *u, const char *const *files, int filter) {
+    (void)u; (void)filter;
+    SDL_LockMutex(dlg_m);
+    if (dlg_state != 1) { SDL_UnlockMutex(dlg_m); return; }        /* no longer waited for */
+    dlg_state = !files ? 4 : files[0] ? 2 : 3;
+    if (files && files[0]) snprintf(dlg_dir, sizeof dlg_dir, "%s", files[0]);
+    SDL_UnlockMutex(dlg_m);
+}
+static void browse_open(void) {
+    const char *from = screen_after_browse == S_MUSIC ? conf_get(&mine, "music_folder", home) : root[0] ? root : home;
+    char p[1024];
+    snprintf(p, sizeof p, "%s", from);
+    if (from == root && root[0]) parent_of(p);
+    screen = S_BROWSE; focus_screen = S_BROWSE;
+    browse(is_dir(p) ? p : home);
+}
+static void pick_folder(int after) {
+    int i, game_mode = getenv("GAMESCOPE_WAYLAND_DISPLAY") != NULL || getenv("SteamDeck") != NULL;
+    screen_after_browse = after; note[0] = 0;
+    if (use_pad || game_mode || getenv("TG_BROWSER")) { browse_open(); return; }
+    SDL_LockMutex(dlg_m);
+    i = dlg_state; dlg_state = i == 1 ? 0 : 1;
+    SDL_UnlockMutex(dlg_m);
+    if (i == 1) { browse_open(); return; }         /* asked again while the desktop's window is out: the list here */
+    SDL_ShowOpenFolderDialog(dlg_done, NULL, win, root[0] ? root : home, false);
+}
+static void picked(const char *dir) {
+    if (screen_after_browse != S_MUSIC) { folder_pick(dir); return; }
+    screen = S_MUSIC;
+    if (!music_folder_has_songs(dir)) { snprintf(note, sizeof note, "No MP3, OGG, FLAC or WAV files were found in that folder."); return; }
+    conf_set(&mine, "music_folder", dir); conf_set(&mine, "music", "own"); note[0] = 0;
+    music_sync();
+}
+static void dlg_poll(void) {
+    int s;
+    char d[1024];
+    SDL_LockMutex(dlg_m); s = dlg_state; snprintf(d, sizeof d, "%s", dlg_dir); if (s > 1) dlg_state = 0; SDL_UnlockMutex(dlg_m);
+    if (s == 2) picked(d);
+    if (s == 4) browse_open();
+}
+static void scr_browse(void) {
+    char t[1400], go[1024] = "";
+    int i, music = screen_after_browse == S_MUSIC;
+    page_begin(music ? "Music folder" : "Game folder");
+    i = row(br_ok ? (music ? "Use this folder" : "This is it: use this folder") : "Use this folder", "", music ? "It plays the songs in it." : "The folder that has nfs3.exe, fedata and gamedata in it.", 0);
+    if (i) { picked(br_dir); return; }
+    if (strcmp(br_dir, "/") && row("Up one folder", "", br_dir, 0)) { snprintf(go, sizeof go, "%s", br_dir); parent_of(go); }
+    if (row("Home", "", home, 0)) snprintf(go, sizeof go, "%s", home);
+    snprintf(t, sizeof t, "/run/media/%s", getpwuid(getuid()) ? getpwuid(getuid())->pw_name : "");
+    if (!is_dir(t)) snprintf(t, sizeof t, "/run/media");
+    if (is_dir(t) && row("Other drives", "", t, 0)) snprintf(go, sizeof go, "%s", t);
+    for (i = 0; i < br_n; i++) {
+        char full[1300];
+        snprintf(full, sizeof full, "%s/%s", strcmp(br_dir, "/") ? br_dir : "", br_name[i]);
+        if (row(br_name[i], "Open", full, 0)) snprintf(go, sizeof go, "%s", full);
+    }
+    page_end();
+    if (nav & N_BACK) { nav &= ~(unsigned)N_BACK; screen = screen_after_browse == S_MUSIC ? S_MUSIC : root_state ? S_FIRST : S_FOLDER; return; }
+    if (go[0]) browse(go);
+}
+
+/* ======== the other screens ======== */
+static void title(void) {
+    text(F_TITLE, 96, PX - 2, 62, WHITE, "ThirdGear");
+    text_wrap(F_TEXT, 18, PX, 176, 420, SOFT, "A native Linux port for your own copy of Need for Speed III");
+}
+static void footer(const char *a, Uint32 c) {
+    if (a[0]) text_wrap(F_BOLD, 15, PX, LH - 88 - text_wrap(F_BOLD, 15, PX, 0, 420, 0, a), 420, c, a);
+    text(F_TEXT, 15, PX, LH - 84, SOFT, "Unofficial. Not affiliated with EA.   v" VERSION);
+}
+static int play;
+static void scr_home(void) {
+    float y = 262;
+    title();
+    if (button(PX, y, 400, 76, 38, "Play", 1)) {
+        if (root_state) { snprintf(note, sizeof note, "%s", state_text(root_state)); screen = S_FIRST; }
+        else if (!setup_ready(kit, data)) begin_setup();
+        else play = 1;
+    }
+    if (button(PX, y + 88, 400, 52, 24, "Graphics and sound", 0)) screen = S_GFX;
+    if (button(PX, y + 152, 400, 52, 24, "Controllers", 0)) screen = S_CTRL;
+    if (button(PX, y + 216, 400, 52, 24, "Game folder", 0)) screen = S_FOLDER;
+    if (button(PX, y + 280, 400, 44, 22, "Quit", 0)) quit = 1;
+    footer(note[0] ? note : "Game found, Modern Patch v1.6.1", note[0] ? RED : WHITE);
+    mute_button(); hints(0, 0);
+}
+static void scr_first(void) {
+    float y = 250, h;
+    title();
+    h = text_wrap(F_TEXT, 17, PX, y, 440, note[0] ? RED : SOFT, note[0] ? note : dlg_state == 1 ? "A window for choosing the folder has been opened. If you do not see it, press the button below." :
+        "First, show ThirdGear your game. You need your own copy of the PC game with Modern Patch v1.6.1 in it. You only do this once.");
+    y += h + 16;
+    if (button(PX, y, 400, 76, 34, dlg_state == 1 ? "Or choose it here" : "Choose game folder", 1)) pick_folder(S_FIRST);
+    if (button(PX, y + 88, 400, 52, 24, "Get the Modern Patch", 0)) run_desktop("xdg-open", PATCH_URL);
+    if (button(PX, y + 152, 400, 52, 24, "Quit", 0)) quit = 1;
+    footer("", 0);
+    mute_button(); hints(0, 0);
+}
+static void scr_setup(void) {
+    SetupState s;
+    char t[120];
+    float x = PX, y = 300, w = 520;
+    setup_poll(&s);
+    title();
+    text(F_HEAD, 34, x, y, WHITE, "Setting up your game");
+    rrect(x, y + 56, w, 22, 11, 0xFFFFFF2E);
+    if (s.progress > 0) rrect(x, y + 56, SDL_max(22, w * s.progress), 22, 11, AMBER);
+    snprintf(t, sizeof t, "%d%%", (int)(s.progress * 100));
+    text_r(F_BOLD, 18, x + w, y + 86, WHITE, t);
+    if (s.seconds_left > 90) snprintf(t, sizeof t, "%s. About %d minutes left.", s.stage, (s.seconds_left + 30) / 60);
+    else if (s.seconds_left > 50) snprintf(t, sizeof t, "%s. About a minute left.", s.stage);
+    else if (s.seconds_left >= 0) snprintf(t, sizeof t, "%s. Almost there.", s.stage);
+    else snprintf(t, sizeof t, "%s...", s.stage);
+    text(F_TEXT, 18, x, y + 86, SOFT, t);
+    text_wrap(F_TEXT, 16, x, y + 126, w, SOFT, "ThirdGear turns your own copy into a Linux game on this PC. Nothing leaves your PC, and this happens only once.");
+    if (button(x, y + 206, 180, 46, 22, "Cancel", 0)) { setup_cancel(); screen = S_HOME; }
+    footer("", 0);
+    mute_button();
+    if (s.done) { setup_cancel(); screen = S_HOME; snprintf(note, sizeof note, "%s", ""); }
+    if (s.failed) { setup_cancel(); snprintf(note, sizeof note, "%s", s.error); screen = S_FAILED; }
+}
+static void scr_failed(void) {
+    char t[1300];
+    float y;
+    title();
+    text(F_HEAD, 34, PX, 280, WHITE, "That did not work");
+    y = 328 + text_wrap(F_TEXT, 18, PX, 328, 520, SOFT, note);
+    snprintf(t, sizeof t, "Details: %s/game/setup.log", data);
+    y += text_wrap(F_TEXT, 14, PX, y + 4, 520, SOFT, t) + 20;
+    if (button(PX, y, 300, 60, 28, "Try again", 1)) { note[0] = 0; begin_setup(); }
+    if (button(PX, y + 72, 300, 48, 22, "Back", 0)) { note[0] = 0; screen = S_HOME; }
+    mute_button(); hints(0, 0);
+}
+static void scr_folder(void) {
+    page_begin("Game folder");
+    if (row("Change folder", "Choose", "The folder that has nfs3.exe, fedata and gamedata in it.", 0)) { pick_folder(S_FOLDER); if (screen != S_FOLDER) return; }
+    if (row("Open folder", "Open", "Shows it in your file manager.", 0)) run_desktop("xdg-open", root);
+    if (row("Set up again", setup_ready(kit, data) ? "Ready" : "Needed", "Builds the game for this PC again. Only needed if it does not start.", 0) && !root_state) { begin_setup(); return; }
+    if (row("Modern Patch page", "Open", "The patch this port needs, v1.6.1, by VEG.", 0)) run_desktop("xdg-open", PATCH_URL);
+    {
+        float y = row_y + 14;
+        text(F_BOLD, 16, PX + 18, y, root_state ? RED : GREEN, root_state ? "Not ready" : "Game found, Modern Patch v1.6.1");
+        y += 26 + text_wrap(F_TEXT, 16, PX + 18, y + 26, PW - 40, SOFT, root) + 8;
+        if (note[0]) text_wrap(F_TEXT, 16, PX + 18, y, PW - 40, RED, note);
+    }
+    page_end();
+}
+static Uint64 skip_at;
+static void scr_start(void) {                      /* "Skip this launcher" is on */
+    char t[100];
+    title();
+    text(F_HEAD, 34, PX, 300, WHITE, "Starting...");
+    snprintf(t, sizeof t, "Press any button or key for the launcher");
+    text(F_TEXT, 18, PX, 350, SOFT, t);
+    if (SDL_GetTicks() > skip_at) play = 2;
+}
+
+/* ======== starting the game ======== */
+static void window_open(void) {
+    char p[1200];
+    int w = 0, h = 0, n;
+    unsigned char *d;
+    SDL_WindowFlags fl = SDL_WINDOW_RESIZABLE | SDL_WINDOW_HIGH_PIXEL_DENSITY;
+    win = SDL_CreateWindow("ThirdGear", 1280, 720, fl);
+    if (!win) { fprintf(stderr, "ThirdGear: no window: %s\n", SDL_GetError()); exit(1); }
+    SDL_SetWindowMinimumSize(win, 800, 500);
+    ren = SDL_CreateRenderer(win, NULL);
+    if (!ren) { fprintf(stderr, "ThirdGear: cannot draw: %s\n", SDL_GetError()); exit(1); }
+    SDL_SetRenderVSync(ren, 1);
+    SDL_SetRenderDrawBlendMode(ren, SDL_BLENDMODE_BLEND);
+    snprintf(p, sizeof p, "%s/icon.png", assets);
+    if ((d = stbi_load(p, &w, &h, &n, 4))) { SDL_Surface *s = SDL_CreateSurfaceFrom(w, h, SDL_PIXELFORMAT_RGBA32, d, w * 4); SDL_SetWindowIcon(win, s); SDL_DestroySurface(s); stbi_image_free(d); }
+    bg[0] = load_tex("photo-off.jpg"); bg[1] = load_tex("photo-red.jpg"); bg[2] = load_tex("photo-blue.jpg");
+}
+static void window_close(void) {
+    int i;
+    ui_reset();
+    for (i = 0; i < 3; i++) if (bg[i]) { SDL_DestroyTexture(bg[i]); bg[i] = NULL; }
+    SDL_DestroyRenderer(ren); SDL_DestroyWindow(win);
+    ren = NULL; win = NULL;
+}
+static void hints_sdl(void) {
+    SDL_SetHint(SDL_HINT_JOYSTICK_HIDAPI, "1"); SDL_SetHint(SDL_HINT_JOYSTICK_HIDAPI_STEAM, "1"); SDL_SetHint(SDL_HINT_JOYSTICK_HIDAPI_STEAMDECK, "1");
+    SDL_SetHint(SDL_HINT_VIDEO_ALLOW_SCREENSAVER, "1");
+    if (getenv("TG_TEST")) SDL_SetHint(SDL_HINT_JOYSTICK_ALLOW_BACKGROUND_EVENTS, "1");
+    SDL_SetAppMetadata("ThirdGear", VERSION, "thirdgear");
+}
+static void open_all(void) {
+    hints_sdl();
+    if (!SDL_Init(SDL_INIT_VIDEO | SDL_INIT_GAMEPAD)) { fprintf(stderr, "ThirdGear: %s\n", SDL_GetError()); exit(1); }
+    window_open();
+    dlg_m = SDL_CreateMutex();
+    music_start();
+    pads_scan();
+    res_list();
+}
+static void game_run(void) {
+    char lib[1200];
+    int st = 0, i;
+    pid_t pid;
+    Uint64 t0;
+    int back = play == 1;
+    play = 0;
+    setup_lib(lib, sizeof lib, data);
+    /* everything is let go of first: the game wants the controllers, the sound and the screen for itself */
+    for (i = 0; i < npads; i++) SDL_CloseGamepad(pads[i]);
+    npads = 0;
+    music_stop();
+    window_close();
+    SDL_Quit();
+    t0 = (Uint64)time(NULL);
+    if (!(pid = fork())) { execl(game_exe, game_exe, "--data", data, "--gamelib", lib, root, (char *)NULL); _exit(127); }
+    while (pid > 0 && waitpid(pid, &st, 0) < 0 && errno == EINTR) ;
+    if (!back && WIFEXITED(st) && !WEXITSTATUS(st)) exit(0);
+    open_all();
+    conf_load(&port);                              /* the game's own menu changes some of them */
+    note[0] = 0;
+    if (pid < 0 || WIFSIGNALED(st) || (WEXITSTATUS(st) && (Uint64)time(NULL) - t0 < 15))
+        snprintf(note, sizeof note, "The game closed unexpectedly. Details are in nfs3.log in the saves folder.");
+    screen = S_HOME; focus_screen = -1; nav = 0;
+    music_sync();
+}
+
+/* ======== tests: TG_TEST="w800 knext s/tmp/a.png ..." waits, presses keys, saves pictures ======== */
+static char *test_p;
+static Uint64 test_at;
+static SDL_Joystick *test_js;
+static void test_step(void) {
+    while (test_p && *test_p && SDL_GetTicks() >= test_at) {
+        char w[600], *e = strchr(test_p, ' ');
+        size_t n = e ? (size_t)(e - test_p) : strlen(test_p);
+        snprintf(w, sizeof w, "%.*s", (int)n, test_p);
+        test_p += n; while (*test_p == ' ') test_p++;
+        if (w[0] == 'w') test_at = SDL_GetTicks() + (Uint64)atoi(w + 1);
+        else if (w[0] == 'k') { SDL_Event v; SDL_zero(v); v.type = SDL_EVENT_KEY_DOWN; v.key.key = SDL_GetKeyFromName(w + 1); v.key.down = true; SDL_PushEvent(&v); test_at = SDL_GetTicks() + 60; }
+        else if (w[0] == 's') { SDL_Surface *s = SDL_RenderReadPixels(ren, NULL); SDL_SavePNG(s, w + 1); SDL_DestroySurface(s); }
+        else if (w[0] == 'p') {                    /* a made-up controller */
+            SDL_VirtualJoystickDesc d; SDL_INIT_INTERFACE(&d);
+            d.type = SDL_JOYSTICK_TYPE_GAMEPAD; d.naxes = SDL_GAMEPAD_AXIS_COUNT; d.nbuttons = 21; d.name = "Test controller"; d.button_mask = (1u << 21) - 1; d.axis_mask = 63;
+            test_js = SDL_OpenJoystick(SDL_AttachVirtualJoystick(&d));
+        } else if (w[0] == 'b' || w[0] == 'r') SDL_SetJoystickVirtualButton(test_js, atoi(w + 1), w[0] == 'b');
+        else if (w[0] == 'a') { int a = 0, v = 0; sscanf(w + 1, "%d:%d", &a, &v); SDL_SetJoystickVirtualAxis(test_js, a, (Sint16)v); }
+        else if (w[0] == 'q') quit = 1;
+    }
+}
+
+/* ======== ======== */
+static void find_data(void) {                      /* the same folder as the game's (src/platform/pc/main_pc.c) */
+    const char *e = getenv("TG_DATA"), *app = getenv("APPIMAGE");
+    struct passwd *pw = getpwuid(getuid());
+    char p[1200];
+    char *pref;
+    snprintf(home, sizeof home, "%s", pw && pw->pw_dir && pw->pw_dir[0] ? pw->pw_dir : getenv("HOME") ? getenv("HOME") : "/");
+    if (e) { snprintf(data, sizeof data, "%s", e); mkdir(data, 0755); return; }
+    if (app && (snprintf(p, sizeof p, "%s.home", app), is_dir(p))) {
+        static const char *const sub[] = {"/.local", "/share", "/NFS3"};
+        int i;
+        for (i = 0; i < 3; i++) { strcat(p, sub[i]); mkdir(p, 0755); }
+        if (!access(p, W_OK)) { snprintf(data, sizeof data, "%s", p); return; }
+    }
+    if ((pref = SDL_GetPrefPath(NULL, "NFS3"))) { snprintf(data, sizeof data, "%s", pref); SDL_free(pref); if (strlen(data) > 1 && data[strlen(data) - 1] == '/') data[strlen(data) - 1] = 0; }
+}
+
+static void stick_nav(void) {                      /* stick and d-pad, repeating while held */
+    static unsigned was;
+    static Uint64 next;
+    unsigned d = 0;
+    int i;
+    Uint64 t = SDL_GetTicks();
+    for (i = 0; i < npads; i++) {
+        int x = SDL_GetGamepadAxis(pads[i], SDL_GAMEPAD_AXIS_LEFTX), y = SDL_GetGamepadAxis(pads[i], SDL_GAMEPAD_AXIS_LEFTY);
+        if (SDL_GetGamepadButton(pads[i], SDL_GAMEPAD_BUTTON_DPAD_UP) || y < -18000) d |= N_UP;
+        if (SDL_GetGamepadButton(pads[i], SDL_GAMEPAD_BUTTON_DPAD_DOWN) || y > 18000) d |= N_DOWN;
+        if (SDL_GetGamepadButton(pads[i], SDL_GAMEPAD_BUTTON_DPAD_LEFT) || x < -18000) d |= N_LEFT;
+        if (SDL_GetGamepadButton(pads[i], SDL_GAMEPAD_BUTTON_DPAD_RIGHT) || x > 18000) d |= N_RIGHT;
+    }
+    if (d && focused) {
+        if (d != was) { nav |= d; next = t + 380; use_pad = 1; }
+        else if (t >= next) { nav |= d; next = t + 110; }
+    }
+    was = d;
+}
+
+int main(int argc, char **argv) {
+    int i, w, h, lastpx = 0;
+    char *b;
+    (void)argc;
+    if ((b = realpath("/proc/self/exe", NULL))) { snprintf(self, sizeof self, "%s", b); snprintf(here, sizeof here, "%s", b); free(b); parent_of(here); }
+    snprintf(assets, sizeof assets, "%s/../share/thirdgear", here); snprintf(kit, sizeof kit, "%s/../kit", here); snprintf(game_exe, sizeof game_exe, "%s/nfs3", here);
+    if (getenv("TG_ASSETS")) snprintf(assets, sizeof assets, "%s", getenv("TG_ASSETS"));
+    if (getenv("TG_KIT")) snprintf(kit, sizeof kit, "%s", getenv("TG_KIT"));
+    if (getenv("TG_GAME")) snprintf(game_exe, sizeof game_exe, "%s", getenv("TG_GAME"));
+    for (i = 1; i < argc; i++) if (!strcmp(argv[i], "--version")) { puts("ThirdGear " VERSION); return 0; }
+    find_data();
+    if (!data[0] || access(data, W_OK)) {
+        SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR, "ThirdGear", "ThirdGear cannot write its settings and saves in your home folder.", NULL);
+        return 1;
+    }
+    if (!ui_init(assets)) { SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR, "ThirdGear", "This copy of ThirdGear is incomplete. Please download it again.", NULL); return 1; }
+    test_p = getenv("TG_TEST");
+    conf_load(&mine);
+    ensure_port();
+    open_all();
+    folder_load();
+    music_sync();
+    if (root_state) { screen = S_FIRST; if (root[0]) snprintf(note, sizeof note, "%s", root_state == 2 ? "Your game folder is not where it was. Is its drive connected? Choose it again, or start ThirdGear again once it is there." : state_text(root_state)); }
+    else if (!setup_ready(kit, data)) begin_setup();
+    else if (conf_int(&mine, "skip", 0)) { screen = S_START; skip_at = SDL_GetTicks() + 1800; }
+
+    while (!quit) {
+        SDL_Event e;
+        int any = 0;
+        nav = 0; clicked = 0; mouse_moved = 0; wheel = 0;
+        while (SDL_PollEvent(&e)) switch (e.type) {
+            case SDL_EVENT_QUIT: case SDL_EVENT_WINDOW_CLOSE_REQUESTED: quit = 1; break;
+            case SDL_EVENT_WINDOW_FOCUS_GAINED: focused = 1; break;
+            case SDL_EVENT_WINDOW_FOCUS_LOST: focused = 0; break;
+            case SDL_EVENT_MOUSE_MOTION: { float d = SDL_GetWindowPixelDensity(win); mx = e.motion.x * d / S; my = e.motion.y * d / S; if (e.motion.xrel != 0 || e.motion.yrel != 0) { mouse_moved = 1; use_pad = 0; } break; }
+            case SDL_EVENT_MOUSE_BUTTON_DOWN: if (e.button.button == SDL_BUTTON_LEFT) { float d = SDL_GetWindowPixelDensity(win); mx = e.button.x * d / S; my = e.button.y * d / S; clicked = 1; mouse_moved = 1; use_pad = 0; any = 1; } break;
+            case SDL_EVENT_MOUSE_WHEEL: wheel += e.wheel.y; break;
+            case SDL_EVENT_KEY_DOWN:
+                use_pad = 0; any = 1;
+                switch (e.key.key) {
+                case SDLK_UP: nav |= N_UP; break; case SDLK_DOWN: case SDLK_TAB: nav |= N_DOWN; break;
+                case SDLK_LEFT: nav |= N_LEFT; break; case SDLK_RIGHT: nav |= N_RIGHT; break;
+                case SDLK_RETURN: case SDLK_KP_ENTER: case SDLK_SPACE:
+                    if (e.key.mod & SDL_KMOD_ALT) SDL_SetWindowFullscreen(win, !(SDL_GetWindowFlags(win) & SDL_WINDOW_FULLSCREEN)); else if (!e.key.repeat) nav |= N_OK;
+                    break;
+                case SDLK_ESCAPE: case SDLK_BACKSPACE: nav |= N_BACK; if (screen == S_TEST) { nav = 0; screen = S_CTRL; } break;
+                case SDLK_M: if (!e.key.repeat) toggle_mute(); break;
+                case SDLK_F11: SDL_SetWindowFullscreen(win, !(SDL_GetWindowFlags(win) & SDL_WINDOW_FULLSCREEN)); break;
+                default: break;
+                }
+                break;
+            case SDL_EVENT_GAMEPAD_ADDED: case SDL_EVENT_GAMEPAD_REMOVED: pads_scan(); break;
+            case SDL_EVENT_GAMEPAD_BUTTON_DOWN: {
+                SDL_Gamepad *p = SDL_GetGamepadFromID(e.gbutton.which);
+                int mineq = 0;
+                for (i = 0; i < npads; i++) if (pads[i] == p) mineq = 1;
+                if (!mineq || !focused) break;
+                use_pad = 1; any = 1; glyph_type = SDL_GetGamepadType(p);
+                snprintf(last_press, sizeof last_press, "%s", btn_name(p, e.gbutton.button));
+                if (screen == S_TEST) break;
+                if (e.gbutton.button == SDL_GAMEPAD_BUTTON_SOUTH || e.gbutton.button == SDL_GAMEPAD_BUTTON_START) nav |= N_OK;
+                if (e.gbutton.button == SDL_GAMEPAD_BUTTON_EAST) nav |= N_BACK;
+                if (e.gbutton.button == SDL_GAMEPAD_BUTTON_NORTH) toggle_mute();
+                break;
+            }
+            default: break;
+        }
+        if (screen != S_TEST) stick_nav();
+        dlg_poll();
+        if (screen == S_START && any) { screen = S_HOME; nav = 0; clicked = 0; }
+
+        SDL_GetRenderOutputSize(ren, &w, &h);
+        S = SDL_min((float)w / 1280, (float)h / 720); if (S < .4f) S = .4f;
+        LW = (float)w / S; LH = (float)h / S;
+        if (lastpx != (int)(S * 1000)) { lastpx = (int)(S * 1000); ui_reset(); }
+
+        if (screen != focus_screen) { focus_screen = screen; if (!focus_set) focus = 0; scroll = scroll_to = 0; sure = 0; nav &= ~(unsigned)N_OK; clicked = 0; }
+        focus_set = 0;
+        if (nav & N_UP) focus--;
+        if (nav & N_DOWN) focus++;
+        if (count) focus = (focus + count) % count;
+        count = 0;
+        background();
+        {
+            int s = screen;
+            switch (s) {
+            case S_HOME: scr_home(); break; case S_FIRST: scr_first(); break; case S_BROWSE: scr_browse(); break; case S_SETUP: scr_setup(); break;
+            case S_FAILED: scr_failed(); break; case S_GFX: scr_gfx(); break; case S_CTRL: scr_ctrl(); break; case S_TEST: scr_test(); break;
+            case S_FOLDER: scr_folder(); break; case S_MUSIC: scr_music(); break; case S_START: scr_start(); break;
+            }
+            if (s == screen && nav & N_BACK) {
+                if (s == S_GFX || s == S_CTRL || s == S_FOLDER) { screen = S_HOME; note[0] = 0; }
+                else if (s == S_MUSIC) { screen = S_GFX; note[0] = 0; }
+            }
+        }
+        SDL_SetRenderClipRect(ren, NULL);
+        if (test_p) test_step();
+        SDL_RenderPresent(ren);
+        if (play) {                                /* the song fades out first */
+            Uint64 t = SDL_GetTicks();
+            music_on(0, 450);
+            while (!music_silent() && SDL_GetTicks() - t < 900) { SDL_PumpEvents(); SDL_Delay(10); }
+            SDL_Delay(60);
+            game_run();
+        }
+        {   /* where drawing costs much processor time (no graphics card), draw less often: above all the set-up needs it */
+            static clock_t was;
+            clock_t now = clock();
+            float ms = (float)(now - was) * 1000.0f / CLOCKS_PER_SEC;
+            was = now;
+            if (ms > 8) SDL_Delay((Uint32)SDL_min(screen == S_SETUP ? ms * 3 : ms, screen == S_SETUP ? 250.0f : 40.0f));
+        }
+        if (SDL_GetWindowFlags(win) & (SDL_WINDOW_MINIMIZED | SDL_WINDOW_OCCLUDED)) SDL_Delay(100);
+    }
+    setup_cancel();
+    music_on(0, 150); { Uint64 t = SDL_GetTicks(); while (!music_silent() && SDL_GetTicks() - t < 300) SDL_Delay(10); }
+    music_stop();
+    window_close();
+    SDL_Quit();
+    return 0;
+}

@@ -1,3 +1,5 @@
 * text=auto eol=lf
 launcher/setup.ps1 text eol=crlf
 *.png binary
+*.jpg binary
+*.ttf binary

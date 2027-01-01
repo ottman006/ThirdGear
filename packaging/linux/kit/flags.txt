@@ -1,0 +1,1 @@
+--target=x86_64-linux-gnu -march=x86-64 -mtune=generic -nostdinc -c -O2 -fPIC -std=gnu11 -ffp-contract=off -fno-strict-aliasing -fwrapv -fno-stack-protector -fno-plt -fno-ident -DNDEBUG -DX86_DET_TICKS -w

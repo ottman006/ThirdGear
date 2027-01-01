@@ -99,7 +99,7 @@ def main():
     ap.add_argument('--cmd-ref', help='compare the renderer-command stream with reference NAME instead of the --ref name')
     ap.add_argument('--natlog', action='store_true', help='run with NFS3_NATLOG=1 (native-effect stream)')
     ap.add_argument('--frames', type=int, default=6000)
-    ap.add_argument('--exe', default=os.path.join(WORK, 'build-pc', 'nfs3.exe'))
+    ap.add_argument('--exe', default=os.path.join(WORK, 'build-pc', 'nfs3.exe') if os.name == 'nt' else os.path.join(WORK, 'build-linux', 'nfs3'))
     ap.add_argument('--keys')
     ap.add_argument('--game', default=os.path.join(WORK, 'game'), help='game folder (default _work/game)')
     ap.add_argument('--tag', default='run')
@@ -115,7 +115,8 @@ def main():
     shutil.rmtree(user, ignore_errors=True)
     log = os.path.join(BENCH, 'det_%s.log' % a.tag)
     env = dict(os.environ, NFS3_KEYS=a.keys, NFS3_DET='1', NFS3_DET_FRAMES=str(a.frames))
-    env['PATH'] = r'C:\msys64\ucrt64\bin;' + env.get('PATH', '')
+    if os.name == 'nt':
+        env['PATH'] = r'C:\msys64\ucrt64\bin;' + env.get('PATH', '')
     if a.natlog or a.save_nat or a.nat_ref:
         env['NFS3_NATLOG'] = '1'
     for kv in a.env:

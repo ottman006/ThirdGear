@@ -1,0 +1,111 @@
+# Builds ThirdGear.AppImage on GitHub. No copy of the game is needed, and none may ever be put here.
+#   - every change of the code: a test build, kept for 14 days under Actions
+#   - Actions > Build ThirdGear > Run workflow, with a version: also a release with the AppImage in it
+name: Build ThirdGear
+run-name: ${{ github.event_name == 'workflow_dispatch' && format('Release {0}', inputs.version) || '' }}
+
+on:
+  push:
+    branches: [main]
+    paths-ignore: ['**.md']
+  pull_request:
+    paths-ignore: ['**.md']
+  workflow_dispatch:
+    inputs:
+      version:
+        description: 'Version, such as 1.2 (CHANGELOG-Linux.txt must have it)'
+        required: true
+        type: string
+      publish:
+        description: 'Publish at once (off: a draft that only you see, to try first)'
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: build-${{ github.event_name }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name != 'workflow_dispatch' }}
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    env:
+      VERSION: ${{ inputs.version }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Version
+        run: |
+          if [ "$GITHUB_EVENT_NAME" = workflow_dispatch ]; then
+              printf '%s' "$VERSION" | grep -qxE '[0-9]+(\.[0-9]+){1,2}' || { echo "::error::The version must look like 1.2"; exit 1; }
+              grep -q "^ThirdGear, version $VERSION\b" CHANGELOG-Linux.txt || { echo "::error::CHANGELOG-Linux.txt has nothing about version $VERSION"; exit 1; }
+              echo "TG_VERSION=$VERSION" >> "$GITHUB_ENV"
+          else
+              echo "TG_VERSION=test-${GITHUB_SHA::7}" >> "$GITHUB_ENV"
+          fi
+
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.13'
+
+      - name: Tools
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq --no-install-recommends build-essential cmake ninja-build git curl pkg-config librsvg2-bin xvfb binutils \
+              libgl1-mesa-dri libgl-dev libegl-dev libgles-dev libdrm-dev libgbm-dev \
+              libx11-dev libxext-dev libxrandr-dev libxcursor-dev libxfixes-dev libxi-dev libxss-dev libxtst-dev libxkbcommon-dev \
+              libwayland-dev libwayland-bin wayland-protocols libdecor-0-dev \
+              libasound2-dev libpulse-dev libpipewire-0.3-dev libudev-dev libdbus-1-dev libibus-1.0-dev libusb-1.0-0-dev
+          python3 -m pip install -q -r packaging/linux/requirements.txt
+
+      - name: Build
+        run: packaging/linux/build.sh
+
+      - name: Check
+        run: TG_SHOT=$PWD/first-screen.png packaging/linux/check.sh _work/ThirdGear.AppImage "$TG_VERSION"
+
+      - name: Release text
+        if: github.event_name == 'workflow_dispatch'
+        run: |
+          mkdir out; mv _work/ThirdGear.AppImage out/; cd out
+          sha256sum ThirdGear.AppImage > ThirdGear.AppImage.sha256
+          cp ../CHANGELOG-Linux.txt "ThirdGear-changelog-v$VERSION.txt"
+          ../packaging/linux/notes.sh "$VERSION" ThirdGear.AppImage > ../notes.md
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ThirdGear
+          retention-days: 14
+          if-no-files-found: error
+          path: |
+            _work/ThirdGear.AppImage
+            out/
+            notes.md
+            first-screen.png
+
+  release:
+    if: github.event_name == 'workflow_dispatch'
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: ThirdGear
+      - name: Make the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          VERSION: ${{ inputs.version }}
+          DRAFT: ${{ !inputs.publish }}
+        run: |
+          (cd out && sha256sum -c ThirdGear.AppImage.sha256)
+          gh release create "v$VERSION" out/* --target "$GITHUB_SHA" --title "ThirdGear $VERSION" --notes-file notes.md --draft="$DRAFT"
+          [ "$DRAFT" = false ] || echo "### A draft is waiting under Releases. Try its AppImage, then press Edit and Publish release." >> "$GITHUB_STEP_SUMMARY"

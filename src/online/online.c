@@ -61,7 +61,11 @@ static const char *platform_name(void) {
 static void load_config(void) {
     char path[1200], line[256];
     FILE *f;
+#if defined(NFS3_GAMELIB)
+    g_cfg.enabled = 0;          /* ThirdGear: that lobby is for its own web page (since 2026-12-04); online=1 in online.txt asks for it */
+#else
     g_cfg.enabled = 1;
+#endif
     snprintf(g_cfg.name, sizeof g_cfg.name, "%s player", platform_name());
     snprintf(g_cfg.room, sizeof g_cfg.room, "auto");
     snprintf(g_cfg.server, sizeof g_cfg.server, "nfs3.xyz");

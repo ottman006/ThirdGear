@@ -11,13 +11,19 @@ set(CMAKE_C_STANDARD 11)
 # Lifted game code. Generated locally by tools/lifter from the user's own nfs3.exe.
 set(NFS3_GEN_DIR "${CMAKE_SOURCE_DIR}/_work/gen" CACHE PATH "Directory with lifted C sources")
 file(GLOB NFS3_GEN_SOURCES CONFIGURE_DEPENDS "${NFS3_GEN_DIR}/nfs3_*.c")
-if(NOT NFS3_GEN_SOURCES)
+# ThirdGear: the program without the translated game, which each player's computer makes as gamelib.so (gamelib.h)
+option(NFS3_GAMELIB "leave the translated game out; load it from gamelib.so" OFF)
+if(NOT NFS3_GEN_SOURCES AND NOT NFS3_GAMELIB)
     message(FATAL_ERROR "No lifted sources in ${NFS3_GEN_DIR}. Run tools/lifter/lift.py first.")
 endif()
 
 add_library(x86core STATIC src/x86/x86.c)
 target_include_directories(x86core PUBLIC src/x86)
 
+if(NFS3_GAMELIB)
+    file(WRITE "${CMAKE_BINARY_DIR}/empty.c" "int nfs3_gamelib_build = 1;\n")
+    set(NFS3_GEN_SOURCES "${CMAKE_BINARY_DIR}/empty.c")
+endif()
 add_library(nfs3_lifted STATIC ${NFS3_GEN_SOURCES})
 target_link_libraries(nfs3_lifted PUBLIC x86core)
 
@@ -49,7 +55,7 @@ add_library(nfs3_runtime STATIC
     src/runtime/core.c src/runtime/galloc.c src/runtime/sched.c src/runtime/win_kernel.c src/runtime/win_misc.c src/runtime/win_sock.c src/platform/net_bsd.c
     src/online/online.c src/online/tls.c
     src/runtime/win_user.c src/runtime/win_module.c
-    src/runtime/dinput.c src/runtime/native.c src/thrash/thrash.c src/thrash/gfxcap.c src/sound/eacsnd.c)
+    src/runtime/dinput.c src/runtime/native.c src/thrash/thrash.c src/thrash/gfxcap.c src/sound/eacsnd.c src/runtime/gamelib.c)
 # PC only: the ordered driver-command capture (gfx.h, gfxcap.c) and the natives' differential log
 # (native.c, NFS3_NATLOG=1) for tools/det_check.py
 target_compile_definitions(nfs3_runtime PRIVATE GFX_CAPTURE NFS3_PC_CHECKS)
@@ -75,7 +81,18 @@ set_source_files_properties(${NFS3_BUILD_ID_C} PROPERTIES GENERATED TRUE)
 add_executable(nfs3 ${NFS3_BUILD_ID_C} src/platform/pc/main_pc.c src/platform/pc/plat_pc.c src/platform/pc/gfx_gl.c src/platform/pc/input_sdl.c src/platform/pc/audio_sdl.c
     src/platform/keyq.c
     src/runtime/autopilot.c)
-target_link_libraries(nfs3 PRIVATE nfs3_runtime nfs3_lifted nfs3_runtime SDL2 epoxy m pthread ws2_32 bcrypt)
+target_link_libraries(nfs3 PRIVATE nfs3_runtime nfs3_lifted nfs3_runtime SDL3 epoxy m pthread)
+if(NFS3_GAMELIB)
+    target_compile_definitions(nfs3 PRIVATE NFS3_GAMELIB)
+    target_compile_definitions(nfs3_runtime PRIVATE NFS3_GAMELIB)
+    target_compile_options(nfs3_runtime PRIVATE -include ${CMAKE_SOURCE_DIR}/src/runtime/gamelib.h)
+    # everything of the two that gamelib.so may use is kept and shown to it
+    target_link_options(nfs3 PRIVATE -rdynamic -Wl,--whole-archive $<TARGET_FILE:x86core> -Wl,--no-whole-archive)
+    target_link_libraries(nfs3 PRIVATE dl)
+endif()
+if(WIN32)
+    target_link_libraries(nfs3 PRIVATE ws2_32 bcrypt)
+endif()
 add_dependencies(nfs3 nfs3_build_id)
 # exe and window icon: the owner's artwork from tools/make_art.py, when made (resource 1, see main_pc.c)
 set(NFS3_ICON "${CMAKE_SOURCE_DIR}/_work/art/nfs3.ico")
@@ -103,3 +120,14 @@ enable_testing()
 add_executable(x87_round_test tools/tests/x87_round_test.c)
 target_link_libraries(x87_round_test PRIVATE x86core m)
 add_test(NAME x87_round COMMAND x87_round_test)
+
+# ThirdGear's launcher (launcher-linux): a program of its own beside nfs3, which it sets up and starts
+if(NFS3_GAMELIB AND UNIX AND NOT APPLE)
+  set(TG_VERSION "1.1" CACHE STRING "ThirdGear's version, as the launcher shows it")
+  set_source_files_properties(src/platform/pc/main_pc.c launcher-linux/launcher.c PROPERTIES COMPILE_DEFINITIONS "TG_VERSION=\"${TG_VERSION}\"")
+  add_executable(thirdgear launcher-linux/launcher.c launcher-linux/ui.c launcher-linux/setup.c launcher-linux/music.c)
+  target_include_directories(thirdgear PRIVATE launcher-linux)
+  target_include_directories(thirdgear SYSTEM PRIVATE launcher-linux/third_party)
+  target_compile_options(thirdgear PRIVATE -O2 -w)
+  target_link_libraries(thirdgear PRIVATE SDL3 m)
+endif()

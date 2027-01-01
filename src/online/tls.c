@@ -20,6 +20,9 @@
 #include <bcrypt.h>
 #elif defined(__PPU__)
 #include <lv2/system.h>
+#elif defined(__linux__)
+#include <errno.h>
+#include <sys/random.h>
 #else
 #include <psp2/kernel/rng.h>
 #endif
@@ -36,6 +39,15 @@ int mbedtls_hardware_poll(void *data, unsigned char *out, size_t len, size_t *ol
             size_t n = len - k > 0x1000 ? 0x1000 : len - k;
             if (sysGetRandomNumber(out + k, n) != 0) return -1;
             k += n;
+        }
+    }
+#elif defined(__linux__)
+    {
+        size_t k = 0;
+        while (k < len) {
+            ssize_t n = getrandom(out + k, len - k, 0);
+            if (n < 0) { if (errno == EINTR) continue; return -1; }
+            k += (size_t)n;
         }
     }
 #else

@@ -1,4 +1,4 @@
-/* PC reference build graphics: SDL2 window + OpenGL 2.1 shaders.
+/* PC reference build graphics: SDL3 window + OpenGL 2.1 shaders.
  *
  * A GL context and a Windows message queue both belong to one host thread, while guest code moves
  * between host threads (runtime/sched.c). So a dedicated render thread owns the window, the context
@@ -10,7 +10,7 @@
  * resolved into a plain one (rfbo) at present and before a read; the mode-sized menu target stays
  * plain. Textures the driver gave mipmaps (GFX_TEX_AUTOMIP) are filtered trilinearly and
  * anisotropically (anisotropy = 1..16) when the game asks for linear filtering. */
-#include <SDL2/SDL.h>
+#include <SDL3/SDL.h>
 #if defined(_WIN32)
 #include <windows.h>               /* EnumDisplaySettingsA: the screen's size in real pixels */
 #endif
@@ -38,7 +38,7 @@ typedef struct Cmd {
     uint32_t u;
     GfxState st;
     void *data;
-    SDL_sem *done;
+    SDL_Semaphore *done;
 } Cmd;
 
 #define MAX_TEX 8192
@@ -46,11 +46,11 @@ typedef struct Cmd {
 static struct {
     uint32_t W, H;
     SDL_Thread *thread;
-    SDL_mutex *m;
-    SDL_cond *cv, *frame_cv;
+    SDL_Mutex *m;
+    SDL_Condition *cv, *frame_cv;
     Cmd *head, *tail;
     int frames_queued;
-    SDL_sem *ready;
+    SDL_Semaphore *ready;
     int next_tex;
     uint8_t used[MAX_TEX];               /* game side: which ids are taken */
     /* render thread */
@@ -83,15 +83,15 @@ static void push(Cmd *c) {
     SDL_LockMutex(G.m);
     if (G.tail) G.tail->next = c; else G.head = c;
     G.tail = c;
-    SDL_CondSignal(G.cv);
+    SDL_SignalCondition(G.cv);
     SDL_UnlockMutex(G.m);
 }
 
 static void push_wait(Cmd *c) {
-    SDL_sem *s = SDL_CreateSemaphore(0);
+    SDL_Semaphore *s = SDL_CreateSemaphore(0);
     c->done = s;
     push(c);
-    SDL_SemWait(s);
+    SDL_WaitSemaphore(s);
     SDL_DestroySemaphore(s);
 }
 
@@ -447,6 +447,34 @@ static void resolve(void) {
     glEnable(GL_SCISSOR_TEST);
 }
 
+/* The frames-per-second counter (port.txt fps_counter = 1; F11 shows and hides it): drawn over the
+ * finished picture with small cleared rectangles, so it changes no state the game's drawing uses. */
+static int fps_on = -1;
+static void fps_draw(int px, int py, int pw, int ph) {
+    static const uint16_t font[] = {0x7B6F, 0x2C97, 0x73E7, 0x73CF, 0x5BC9, 0x79CF, 0x79EF, 0x7292, 0x7BEF, 0x7BCF,   /* 0..9, 3 x 5, top row first */
+                                    0x79E4, 0x7BE4, 0x79CF};                                                           /* F P S */
+    static uint64_t from; static int frames, fps;
+    uint64_t now;
+    int c[8], n = 0, k, i, s, x, y;
+    if (fps_on < 0) fps_on = !x86_det && rt_cfg_int("fps_counter", 0) != 0;
+    if (!fps_on) return;
+    now = SDL_GetTicks(); frames++;
+    if (!from) from = now;
+    if (now - from >= 500) { fps = (int)((frames * 1000ull + (now - from) / 2) / (now - from)); from = now; frames = 0; }
+    if (fps > 99) c[n++] = fps / 100 % 10;
+    if (fps > 9) c[n++] = fps / 10 % 10;
+    c[n++] = fps % 10; c[n++] = -1; c[n++] = 10; c[n++] = 11; c[n++] = 12;
+    s = ph / 240 > 1 ? ph / 240 : 1;
+    x = px + (pw - n * 4 * s) / 2; y = py + 3 * s;             /* bottom middle: clear of the game's gauges, map and list */
+    glEnable(GL_SCISSOR_TEST);
+    glClearColor(0, 0, 0, 1); glScissor(x - 2 * s, y - 2 * s, n * 4 * s + 3 * s, 9 * s); glClear(GL_COLOR_BUFFER_BIT);
+    glClearColor(1.0f, 0.76f, 0.2f, 1);
+    for (k = 0; k < n; k++)
+        for (i = 0; i < 15 && c[k] >= 0; i++)
+            if (font[c[k]] >> (14 - i) & 1) { glScissor(x + (k * 4 + i % 3) * s, y + (4 - i / 3) * s, s, s); glClear(GL_COLOR_BUFFER_BIT); }
+    glDisable(GL_SCISSOR_TEST);
+}
+
 static void present(int vsync) {
     int ww, wh, dw, dh, dx, dy;
     GLuint out = G.fbo;                 /* the plain display-sized image */
@@ -463,7 +491,7 @@ static void present(int vsync) {
     } else if (G.samples) { resolve(); out = G.rfbo; }
     glBindFramebuffer(GL_FRAMEBUFFER, out);
     maybe_shot();
-    SDL_GL_GetDrawableSize(G.win, &ww, &wh);
+    SDL_GetWindowSizeInPixels(G.win, &ww, &wh);
     /* letterbox into the window, keeping the output's aspect ratio */
     if ((int64_t)ww * G.H > (int64_t)wh * G.W) { dh = wh; dw = (int)((int64_t)wh * G.W / G.H); }
     else { dw = ww; dh = (int)((int64_t)ww * G.H / G.W); }
@@ -475,6 +503,7 @@ static void present(int vsync) {
     glClearColor(0, 0, 0, 1);
     glClear(GL_COLOR_BUFFER_BIT);
     glBlitFramebuffer(0, 0, (GLint)G.W, (GLint)G.H, dx, dy, dx + dw, dy + dh, GL_COLOR_BUFFER_BIT, GL_LINEAR);
+    fps_draw(dx, dy, dw, dh);
     {   /* NFS3_FAKE_HZ=n (debug aid): no swap; presents paced as a display of n Hz would (remote desktop shows 32) */
         static int hz = -1; static uint64_t next;
         if (hz < 0) { const char *e = getenv("NFS3_FAKE_HZ"); hz = e ? atoi(e) : 0; }
@@ -494,15 +523,15 @@ static void present(int vsync) {
 /* A window position (SDL window coordinates, as mouse events give them) as 0..1 across the picture the
  * game draws (its mode-sized surface where it has one); outside it the values go past 0..1. Render
  * thread (where the events come). 0 before the first frame. */
-int gfx_window_to_game(int x, int y, float *u, float *v) {
+int gfx_window_to_game(float x, float y, float *u, float *v) {
     int ww, wh, dw, dh;
     float fx, fy;
     if (!G.win || G.pw <= 0 || G.ph <= 0) return 0;
     SDL_GetWindowSize(G.win, &ww, &wh);
-    SDL_GL_GetDrawableSize(G.win, &dw, &dh);
+    SDL_GetWindowSizeInPixels(G.win, &dw, &dh);
     if (ww <= 0 || wh <= 0) return 0;
-    fx = ((float)x * dw / ww - G.px) / G.pw;          /* 0..1 across the display image */
-    fy = ((float)y * dh / wh - G.py) / G.ph;
+    fx = (x * dw / ww - G.px) / G.pw;          /* 0..1 across the display image */
+    fy = (y * dh / wh - G.py) / G.ph;
     if (G.small && G.dw > 0 && G.dh > 0) {             /* the mode-sized surface inside it */
         fx = (fx * G.W - G.dx) / G.dw;
         fy = (fy * G.H - G.dy) / G.dh;
@@ -529,7 +558,7 @@ static void execute(Cmd *c) {
         present(c->i[0]);
         SDL_LockMutex(G.m);
         G.frames_queued--;
-        SDL_CondSignal(G.frame_cv);
+        SDL_SignalCondition(G.frame_cv);
         SDL_UnlockMutex(G.m);
         break;
     case C_TEXNEW:
@@ -571,11 +600,10 @@ static int render_thread(void *arg) {
     SDL_GL_SetAttribute(SDL_GL_CONTEXT_MAJOR_VERSION, 2);
     SDL_GL_SetAttribute(SDL_GL_CONTEXT_MINOR_VERSION, 1);
     SDL_GL_SetAttribute(SDL_GL_DOUBLEBUFFER, 1);
-    G.win = SDL_CreateWindow("Need for Speed III: Hot Pursuit", SDL_WINDOWPOS_CENTERED, SDL_WINDOWPOS_CENTERED,
-                             1280, 720, SDL_WINDOW_OPENGL | SDL_WINDOW_RESIZABLE);
+    G.win = SDL_CreateWindow("ThirdGear", 1280, 720, SDL_WINDOW_OPENGL | SDL_WINDOW_RESIZABLE);
     /* full screen at the screen's own mode, as Alt+Enter: no mode is set that could fail */
     if (G.win && !x86_det && (gfx_fullscreen >= 0 ? gfx_fullscreen : rt_cfg_int("fullscreen", 0)) &&
-        SDL_SetWindowFullscreen(G.win, SDL_WINDOW_FULLSCREEN_DESKTOP))
+        !SDL_SetWindowFullscreen(G.win, true))
         rt_log("gfx: no full screen (%s): in a window", SDL_GetError());
     if (!G.win) rt_fatal(NULL, "SDL window: %s", SDL_GetError());
     G.ctx = SDL_GL_CreateContext(G.win);
@@ -589,24 +617,25 @@ static int render_thread(void *arg) {
     glEnableVertexAttribArray(0); glEnableVertexAttribArray(1);
     glEnableVertexAttribArray(2); glEnableVertexAttribArray(3);
     rt_log("gfx: OpenGL %s, %s; render target %ux%u", glGetString(GL_VERSION), glGetString(GL_RENDERER), G.W, G.H);
-    SDL_SemPost(G.ready);
+    SDL_SignalSemaphore(G.ready);
     for (;;) {
         Cmd *c;
         SDL_Event e;
         while (SDL_PollEvent(&e))
-            if (e.type == SDL_QUIT) { rt_log("window closed"); exit(0); }
-            else if (e.type == SDL_KEYDOWN && !e.key.repeat && e.key.keysym.sym == SDLK_RETURN && (e.key.keysym.mod & KMOD_ALT))
-                SDL_SetWindowFullscreen(G.win, (SDL_GetWindowFlags(G.win) & SDL_WINDOW_FULLSCREEN_DESKTOP) ? 0 : SDL_WINDOW_FULLSCREEN_DESKTOP);   /* Alt+Enter: full screen */
+            if (e.type == SDL_EVENT_QUIT) { rt_log("window closed"); exit(0); }
+            else if (e.type == SDL_EVENT_KEY_DOWN && !e.key.repeat && e.key.key == SDLK_RETURN && (e.key.mod & SDL_KMOD_ALT))
+                SDL_SetWindowFullscreen(G.win, !(SDL_GetWindowFlags(G.win) & SDL_WINDOW_FULLSCREEN));   /* Alt+Enter: full screen */
+            else if (e.type == SDL_EVENT_KEY_DOWN && !e.key.repeat && e.key.key == SDLK_F11) fps_on = fps_on != 1;
             else input_sdl_event(&e);
         SDL_LockMutex(G.m);
-        if (!G.head) SDL_CondWaitTimeout(G.cv, G.m, 10);
+        if (!G.head) SDL_WaitConditionTimeout(G.cv, G.m, 10);
         c = G.head;
         G.head = G.tail = NULL;
         SDL_UnlockMutex(G.m);
         while (c) {
             Cmd *n = c->next;
             execute(c);
-            if (c->done) SDL_SemPost(c->done);
+            if (c->done) SDL_SignalSemaphore(c->done);
             else { free(c->data); free(c); }
             c = n;
         }
@@ -620,11 +649,12 @@ void gfx_open(uint32_t *width, uint32_t *height) {
      * e.g. 3840x2160 on a 4K screen); 1920x1080 in deterministic mode, so captures stay comparable */
     const char *res = getenv("NFS3_RES");
     unsigned w = 1920, h = 1080;
-    if (SDL_Init(SDL_INIT_VIDEO | SDL_INIT_EVENTS)) rt_fatal(NULL, "SDL: %s", SDL_GetError());
+    if (!SDL_Init(SDL_INIT_VIDEO | SDL_INIT_EVENTS)) rt_fatal(NULL, "SDL: %s", SDL_GetError());
     if (!res && !x86_det) res = rt_cfg_str("resolution", "auto");
     if (res && sscanf(res, "%ux%u", &w, &h) == 2 && w >= 640 && h >= 480) ;
     else if (!x86_det) {
-        SDL_DisplayMode dm;
+        struct { int w, h; } dm = {0, 0};
+        const SDL_DisplayMode *desk = SDL_GetDesktopDisplayMode(SDL_GetPrimaryDisplay());
         w = 1920; h = 1080;
 #if defined(_WIN32)
         {   /* the screen's real pixels: SDL reports a scaled size under Windows display scaling */
@@ -632,22 +662,25 @@ void gfx_open(uint32_t *width, uint32_t *height) {
             memset(&d, 0, sizeof d); d.dmSize = sizeof d;
             if (EnumDisplaySettingsA(NULL, ENUM_CURRENT_SETTINGS, &d) && d.dmPelsWidth >= 640 && d.dmPelsHeight >= 480) {
                 dm.w = (int)d.dmPelsWidth; dm.h = (int)d.dmPelsHeight;
-            } else if (SDL_GetDesktopDisplayMode(0, &dm)) dm.w = dm.h = 0;
+            } else if (desk) { dm.w = desk->w; dm.h = desk->h; }
         }
 #else
-        if (SDL_GetDesktopDisplayMode(0, &dm)) dm.w = dm.h = 0;
+        if (desk) {                      /* in real pixels, whatever the desktop's scaling */
+            float k = desk->pixel_density > 0 ? desk->pixel_density : 1.0f;
+            dm.w = (int)(desk->w * k + 0.5f); dm.h = (int)(desk->h * k + 0.5f);
+        }
 #endif
         if (dm.w >= 640 && dm.h >= 480) { w = (unsigned)dm.w; h = (unsigned)dm.h; }
     } else { w = 1920; h = 1080; }
     G.W = w; G.H = h;
     input_sdl_init();
     G.m = SDL_CreateMutex();
-    G.cv = SDL_CreateCond();
-    G.frame_cv = SDL_CreateCond();
+    G.cv = SDL_CreateCondition();
+    G.frame_cv = SDL_CreateCondition();
     G.ready = SDL_CreateSemaphore(0);
     G.next_tex = 1;
     G.thread = SDL_CreateThread(render_thread, "render", NULL);
-    SDL_SemWait(G.ready);
+    SDL_WaitSemaphore(G.ready);
     *width = G.W; *height = G.H;
 }
 
@@ -724,8 +757,8 @@ void gfx_present(int vsync) {
          * fast for up to a second (#25). Not in det mode, where threads switch at call sites alone. */
         while (G.frames_queued > 1) {
             Cpu *c = x86_det ? NULL : rt_running_cpu();
-            if (!c) { SDL_CondWait(G.frame_cv, G.m); continue; }
-            SDL_CondWaitTimeout(G.frame_cv, G.m, 1);
+            if (!c) { SDL_WaitCondition(G.frame_cv, G.m); continue; }
+            SDL_WaitConditionTimeout(G.frame_cv, G.m, 1);
             SDL_UnlockMutex(G.m);
             rt_yield(c);
             SDL_LockMutex(G.m);

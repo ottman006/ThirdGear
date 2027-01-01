@@ -83,3 +83,23 @@ The Windows program is linked against these MSYS2 UCRT64 libraries, shipped unmo
 | `libepoxy-0.dll` | libepoxy <https://github.com/anholt/libepoxy> | MIT |
 | `libwinpthread-1.dll` | MinGW-w64 winpthreads <https://www.mingw-w64.org> | MIT and ZPL 2.1 |
 | `libiconv-2.dll` | GNU libiconv <https://www.gnu.org/software/libiconv/> (used by SDL 3) | LGPL 2.1 or later; the library is dynamically linked and may be replaced with any compatible build; its source is at the address given |
+
+## Shipped inside the ThirdGear AppImage (Linux)
+
+Their licence texts are in `usr/share/doc/thirdgear/licenses/` in the AppImage and in `packaging/linux/licenses/` here.
+
+| Part | Used for | Licence |
+|---|---|---|
+| [NFS3 native port](https://github.com/Buyukcaglar/NFS3) 1.4.1, Onur Buyukcaglar | what ThirdGear is built on | MIT |
+| [SDL](https://github.com/libsdl-org/SDL) 3.4.22 | window, controllers, sound | zlib |
+| [libepoxy](https://github.com/anholt/libepoxy) 1.5.10 | OpenGL | MIT |
+| [mbedTLS](https://github.com/Mbed-TLS/mbedtls) 3.6.8 | secure connections | Apache 2.0 |
+| [Zig](https://ziglang.org) 0.13.0, with Clang and LLD from [LLVM](https://llvm.org) 18 | builds the game on the player's PC | MIT; Apache 2.0 with LLVM exceptions |
+| [Python](https://python.org) 3.13 | runs the translator | PSF |
+| [capstone](https://www.capstone-engine.org) 5 | the translator's disassembler | BSD |
+| [pefile](https://github.com/erocarrera/pefile) | the translator's file reader | MIT |
+| [PyInstaller](https://pyinstaller.org)'s start-up program | starts the translator | GPL 2 with an exception for programs made with it |
+| [stb](https://github.com/nothings/stb), [dr_libs](https://github.com/mackron/dr_libs) | launcher: letters, pictures, MP3, OGG, FLAC | public domain / MIT |
+| [Barlow](https://github.com/jpt/barlow), Jeremy Tribby | launcher's letters | SIL Open Font License 1.1 |
+
+The Modern Patch is not included; the launcher opens its author's page.

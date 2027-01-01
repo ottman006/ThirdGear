@@ -65,7 +65,7 @@ static void guest_full(const char *in, char *out, size_t outsz) {
 
 /* Windows file names ignore case; console file systems do not. Where a path component does
  * not exist as spelled, use the directory entry that matches without regard to case. */
-static void fix_case(char *host, size_t root) {
+void rt_fix_case(char *host, size_t root) {
     char *comp = host + root;
     if (plat_is_dir(host) >= 0) return;
     while (*comp == '/') {
@@ -140,9 +140,11 @@ static void user_seed(void) {
         if ((f = fopen(a, "wb")) != NULL) fclose(f);
     }
     snprintf(a, sizeof a, "%s/fedata/stats/records.dat", g_host_root);
+    rt_fix_case(a, strlen(g_host_root));
     snprintf(b, sizeof b, "%s/fedata/stats/records.dat", g_user_root);
     copy_file(a, b);
     snprintf(a, sizeof a, "%s/fedata/stats/prh", g_host_root);
+    rt_fix_case(a, strlen(g_host_root));
     if ((d = plat_opendir(a)) != NULL) {
         while (plat_readdir(d, name, sizeof name, &size, &is_dir)) {
             if (is_dir || name[0] == '.') continue;
@@ -191,7 +193,7 @@ int rt_host_path(const char *guest, char *out, size_t outsz) {
     }
     snprintf(out, outsz, "%s%s", root, full + rl);
     for (p = out; *p; p++) if (*p == '\\') *p = '/';
-    fix_case(out, strlen(root));
+    rt_fix_case(out, strlen(root));
     return 1;
 }
 
@@ -384,6 +386,7 @@ API(CreateFileA) {
         rt_last_error(3); RET(7, INVALID);
     }
     snprintf(rt_last_file, sizeof rt_last_file, "%s", name);
+    if (plat_is_dir(host) == 1) { rt_last_error(5); RET(7, INVALID); }   /* as Windows; fopen on Linux opens a folder */
     rt_waiting = "opening a file";
     switch (disp) {
     case 1: f = fopen(host, "rb"); if (f) { fclose(f); f = NULL; rt_last_error(80); } else f = fopen(host, "w+b"); break;

@@ -1,0 +1,50 @@
+ThirdGear, version 1.1 (based on Buyukcaglar/NFS3 v1.4.1)
+
+New
+- New name and icon: ThirdGear.
+- Can be shared. Nothing of the game is inside the AppImage any more. It builds the Linux game
+  on each player's own PC, from their own copy, the first time ("Setting up your game").
+- Launcher with a mountain road, flashing police lights (can be switched off) and settings:
+  resolution, full screen, widescreen or 4:3, edge smoothing, road sharpness, FPS counter,
+  3D sound, speakers, language, steering wheel, reset, and a button for the saves folder.
+- Menu music from your own game folder (Lost Canyons, rock). It starts as soon as the game folder is
+  chosen, loops the way the game loops it, and fades out when you press Play. Other songs of
+  the game, or a folder of your own music, can be chosen.
+- Big mute button on every launcher screen. Also M, or the top face button of a controller.
+- Everything in the launcher works with a controller.
+- Controllers now go through SDL3: Steam Controller (2015 and 2026) read directly, back buttons
+  that you can assign, and no second player when Steam shows the same controller twice.
+- Controller test: shows every button, stick, trigger and trackpad, and lets you feel the rumble.
+- FPS counter (F11 while you play).
+- "Skip this launcher" for going straight into the game.
+
+Changed
+- The nfs3.xyz online lobby is off. It admits only its own web page. LAN and TCP/IP are as before.
+
+Not changed
+- Driving, AI, police, graphics and sound.
+- Your saves, settings and game folder from 1.0 are used as they are.
+
+Tested
+- Bazzite, Intel UHD Graphics 630, the 2026 Steam Controller.
+
+Not tested yet
+- LAN and TCP/IP play on Linux.
+
+
+NFS3 Linux, version 1.0 (based on Buyukcaglar/NFS3 v1.4.1)
+
+New
+- Runs natively on Linux, without Wine or Proton.
+- AppImage that asks for your game folder on the first start, says it must have Modern Patch
+  v1.6.1, checks it, and explains what is wrong if the folder is not right.
+- Works with portable AppImage folders (.home): saves, settings and the folder choice stay there.
+- --choose-folder picks a different game folder.
+- Finds game files whether their names are in capitals or not.
+- One script builds it all from your own game: packaging/linux/build.sh
+
+Not changed
+- The game itself: driving, AI, police, graphics, sound and controls are as in v1.4.1.
+
+Not tested yet
+- A real graphics card, real speakers, real controllers, LAN and online play.

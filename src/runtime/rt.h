@@ -156,6 +156,7 @@ uint32_t rt_get_last_error(void);
 
 /* guest path -> host path; returns 0 if the path is outside the game tree */
 int rt_host_path(const char *guest, char *out, size_t outsz);
+void rt_fix_case(char *host, size_t root);      /* spell host (after its first root characters) as the disk does */
 /* 0: path is the Modern Patch v1.6.1 nfs3.exe this port was translated from; 1: another file; -1: none */
 int rt_guest_exe_check(const char *path);
 

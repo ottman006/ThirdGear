@@ -1035,6 +1035,7 @@ static void load_image(const X86Module *m) {
     uint8_t *file;
     uint32_t pe, nsec, opt, i, missing = 0;
     snprintf(path, sizeof path, "%s/%s", g_host_root, m->file);
+    rt_fix_case(path, strlen(g_host_root));
     f = fopen(path, "rb");
     if (!f) rt_fatal(NULL, "cannot open %s", path);
     fseek(f, 0, SEEK_END); len = ftell(f); fseek(f, 0, SEEK_SET);
