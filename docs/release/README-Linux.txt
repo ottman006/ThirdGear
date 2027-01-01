@@ -1,4 +1,4 @@
-ThirdGear 1.6
+ThirdGear 1.7
 A native Linux port for your own copy of Need for Speed III: Hot Pursuit.
 Unofficial. Not affiliated with EA. Free.
 
@@ -18,7 +18,8 @@ FIRST START
 LAUNCHER
   Works with a mouse, the keyboard or a controller.
   M, or the top face button (Y), turns the music off and on. So does the speaker button.
-  Graphics engine (Graphics and sound) chooses OpenGL or Vulkan. They look the same. If the
+  Graphics engine (Graphics and sound) chooses OpenGL or Vulkan. Glow and Colors
+  need Vulkan. If the
   game does not show with Vulkan, choose OpenGL again.
   Cheats: "Unlock all cars and tracks" opens the bonus cars, the pursuit cars and Empire City
   while it is on. Your saves keep only what you really won.
@@ -36,7 +37,7 @@ CONTROLLER IN THE GAME (Xbox names)
   If a Steam Controller does not react, close Steam or start ThirdGear through Steam.
 
 IN THE GAME
-  Alt+Enter full screen        F11 FPS counter
+  Alt+Enter full screen        F11 FPS counter        F10 or right stick pressed in: next colors (Vulkan)
 
 PLAYING TOGETHER
   Every PC needs ThirdGear, the same version, and its own copy of the game.

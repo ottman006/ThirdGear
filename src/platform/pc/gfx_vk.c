@@ -11,6 +11,13 @@
  * Everything of the draw state that is few-valued is part of the pipeline (shaders/game.frag), made when first
  * needed; the numbers go in push constants.
  *
+ * Effects (vk_effects) are for the road scene alone. In a race the game draws the scene with a depth test and the
+ * gauges after it without one, so the first draw without one is where the scene is finished: scene_done() then
+ * puts the glow and the colours on it. The mirror is another small scene, drawn in its own part of the screen after
+ * that, and a split screen has two large ones. What glows is what the game draws as a light: flat sprites facing the
+ * viewer, added to the picture (is_lamp). They leave how strong they are in the picture's alpha, which is otherwise
+ * not used, and whatever is drawn in front of them takes it away again.
+ *
  * For tests: NFS3_VK_CPU=1 allows a processor-drawn Vulkan, NFS3_VK_D32=1 takes the depth format AMD cards have. */
 #define VK_NO_PROTOTYPES
 #include <SDL3/SDL.h>
@@ -83,6 +90,8 @@ typedef struct Frame {
 typedef struct Target { Image color, depth; VkFramebuffer fb; uint32_t w, h; int ms; } Target;
 
 typedef struct Push { float sx, sy, zoff, aref, fog[4]; } Push;
+#define GLOWS 6
+typedef struct Glow { Image im; VkFramebuffer fb; VkDescriptorSet set; uint32_t w, h; } Glow;
 typedef struct Pipe { uint32_t key; VkPipeline p; } Pipe;
 
 static struct {
@@ -125,6 +134,16 @@ static struct {
     VkPipeline cur_pipe; VkDescriptorSet cur_set; VkBuffer cur_buf; Push cur_push; int push_ok;
     Image *out;                          /* in vk_present: the finished picture */
     VkBuffer rb; VkDeviceMemory rbm; uint8_t *rbp; VkDeviceSize rbs; int rb_coherent;      /* reading back */
+    /* effects */
+    int glow, look, race;                /* what is wanted (vk_effects) */
+    int tested, lamps;                   /* in the scene being drawn: draws with a depth test, and of lights */
+    int scene[4], done_at[8][4], ndone;  /* where it is drawn; those finished in this frame */
+    VkRenderPass glow_pass[2];           /* [1]: added to what is there */
+    VkPipelineLayout post_pl;
+    VkShaderModule post_vs, glow_fs, look_fs;
+    VkPipeline glow_pipe[3], look_pipe[3][2];
+    VkDescriptorSet picture_set;
+    Glow g[GLOWS];
     /* window */
     VkSwapchainKHR sc;
     VkFormat sc_fmt;
@@ -554,11 +573,11 @@ void vk_tex_upload(int id, uint32_t level, uint32_t w, uint32_t h, const uint32_
 void vk_tex_free(int id) { tex_drop(&V.tex[id]); V.tex[id].live = 0; }
 
 /* ---- drawing ------------------------------------------------------------------------ */
-static VkPipeline pipe_get(const GfxState *s, int prim, int textured) {
+static VkPipeline pipe_get(const GfxState *s, int prim, int textured, int lamp) {     /* lamp: 0 alpha as it comes, 1 nothing glows here, 2 a light */
     const int ms = target()->ms, light = gfx_light_pass(s) && prim == GFX_TRIS, write = s->depth_test && s->depth_write && !gfx_light_pass(s);
     const int texop = textured ? (s->texop > 4 ? 4 : s->texop) : 0, func = s->depth_test ? s->depth_func & 7 : 7, afunc = s->alpha_test ? (s->alpha_func > 7 ? 7 : s->alpha_func) : 7;
     const uint32_t key = (uint32_t)(ms | prim << 1 | (s->blend ? 1 + (s->blend_fn & 3) : 0) << 3 | (s->depth_test != 0) << 6 | func << 7 | write << 10 | light << 11 |
-                                    textured << 12 | texop << 13 | (s->specular == 1) << 16 | (s->alpha_test == 1) << 17 | afunc << 18 | (s->fog == 1) << 21);
+                                    textured << 12 | texop << 13 | (s->specular == 1) << 16 | (s->alpha_test == 1) << 17 | afunc << 18 | (s->fog == 1) << 21 | lamp << 22);
     static const VkBlendFactor SRC[4] = {VK_BLEND_FACTOR_SRC_ALPHA, VK_BLEND_FACTOR_SRC_ALPHA, VK_BLEND_FACTOR_ZERO, VK_BLEND_FACTOR_DST_COLOR};
     static const VkBlendFactor DST[4] = {VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA, VK_BLEND_FACTOR_ONE, VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA, VK_BLEND_FACTOR_ZERO};
     const int32_t spec[6] = {textured, texop, s->specular == 1, s->alpha_test == 1, afunc, s->fog == 1};
@@ -603,6 +622,12 @@ static VkPipeline pipe_get(const GfxState *s, int prim, int textured) {
     ds.depthTestEnable = s->depth_test ? VK_TRUE : VK_FALSE; ds.depthWriteEnable = write ? VK_TRUE : VK_FALSE; ds.depthCompareOp = (VkCompareOp)func;    /* the same order as GFX_CMP_* */
     ba.blendEnable = s->blend ? VK_TRUE : VK_FALSE;
     ba.srcColorBlendFactor = ba.srcAlphaBlendFactor = SRC[s->blend_fn & 3]; ba.dstColorBlendFactor = ba.dstAlphaBlendFactor = DST[s->blend_fn & 3];
+    if (lamp) {                          /* alpha holds the glow */
+        const int f = s->blend ? s->blend_fn & 3 : -1;
+        if (f < 0) { ba.blendEnable = VK_TRUE; ba.srcColorBlendFactor = VK_BLEND_FACTOR_ONE; ba.dstColorBlendFactor = VK_BLEND_FACTOR_ZERO; }
+        ba.srcAlphaBlendFactor = lamp == 2 ? VK_BLEND_FACTOR_ONE : VK_BLEND_FACTOR_ZERO;
+        ba.dstAlphaBlendFactor = f < 0 ? VK_BLEND_FACTOR_ZERO : f == GFX_BLEND_ALPHA ? VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA : VK_BLEND_FACTOR_ONE;
+    }
     ba.colorWriteMask = 15;
     bs.attachmentCount = 1; bs.pAttachments = &ba;
     di.dynamicStateCount = 2; di.pDynamicStates = dy;
@@ -612,7 +637,7 @@ static VkPipeline pipe_get(const GfxState *s, int prim, int textured) {
     return V.pipes[lo].p;
 }
 
-static void draw_with(const GfxState *s, int prim, const GfxVertex *v, uint32_t n, Tex *t) {
+static void draw_with(const GfxState *s, int prim, const GfxVertex *v, uint32_t n, Tex *t, int lamp) {
     const Target *tg = target();
     VkPipeline p;
     VkDescriptorSet set;
@@ -622,7 +647,7 @@ static void draw_with(const GfxState *s, int prim, const GfxVertex *v, uint32_t 
     if (!n) return;
     memcpy(room((VkDeviceSize)n * sizeof *v, &buf, &at), v, n * sizeof *v);
     pass_begin();
-    p = pipe_get(s, prim, t != NULL);
+    p = pipe_get(s, prim, t != NULL, lamp);
     if (p != V.cur_pipe) { vkCmdBindPipeline(V.f->cb, VK_PIPELINE_BIND_POINT_GRAPHICS, p); V.cur_pipe = p; }
     if (t) t->used = V.serial; else t = &V.white;
     set = tex_set(t, s);
@@ -639,8 +664,198 @@ static void draw_with(const GfxState *s, int prim, const GfxVertex *v, uint32_t 
     vkCmdDraw(V.f->cb, n, 1, (uint32_t)(at / sizeof *v), 0);       /* room() gives multiples of a corner's 32 bytes */
 }
 
+static void resolve(void);
+static void blit(const Image *src, VkImage dst, int x, int y, int w, int h);
+
+/* ---- effects ------------------------------------------------------------------------ */
+typedef struct PostPush { float tx, ty, amount, look, area[4]; } PostPush;
+
+static int post_pipe(VkPipeline *p, VkShaderModule fs, int a, int b, VkRenderPass pass, VkSampleCountFlagBits samples, int add, int depth) {
+    const int32_t spec[2] = {a, b};
+    const VkSpecializationMapEntry me[2] = {{0, 0, 4}, {1, 4, 4}};
+    const VkSpecializationInfo sp = {2, me, sizeof spec, spec};
+    VkPipelineShaderStageCreateInfo st[2];
+    VkPipelineVertexInputStateCreateInfo vi = {VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO};
+    VkPipelineInputAssemblyStateCreateInfo ia = {VK_STRUCTURE_TYPE_PIPELINE_INPUT_ASSEMBLY_STATE_CREATE_INFO};
+    VkPipelineViewportStateCreateInfo vp = {VK_STRUCTURE_TYPE_PIPELINE_VIEWPORT_STATE_CREATE_INFO};
+    VkPipelineRasterizationStateCreateInfo rs = {VK_STRUCTURE_TYPE_PIPELINE_RASTERIZATION_STATE_CREATE_INFO};
+    VkPipelineMultisampleStateCreateInfo mi = {VK_STRUCTURE_TYPE_PIPELINE_MULTISAMPLE_STATE_CREATE_INFO};
+    VkPipelineDepthStencilStateCreateInfo ds = {VK_STRUCTURE_TYPE_PIPELINE_DEPTH_STENCIL_STATE_CREATE_INFO};
+    VkPipelineColorBlendAttachmentState ba;
+    VkPipelineColorBlendStateCreateInfo bs = {VK_STRUCTURE_TYPE_PIPELINE_COLOR_BLEND_STATE_CREATE_INFO};
+    const VkDynamicState dy[2] = {VK_DYNAMIC_STATE_VIEWPORT, VK_DYNAMIC_STATE_SCISSOR};
+    VkPipelineDynamicStateCreateInfo di = {VK_STRUCTURE_TYPE_PIPELINE_DYNAMIC_STATE_CREATE_INFO};
+    VkGraphicsPipelineCreateInfo ci = {VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO};
+    memset(st, 0, sizeof st); memset(&ba, 0, sizeof ba);
+    st[0].sType = st[1].sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO;
+    st[0].stage = VK_SHADER_STAGE_VERTEX_BIT; st[0].module = V.post_vs; st[0].pName = "main";
+    st[1].stage = VK_SHADER_STAGE_FRAGMENT_BIT; st[1].module = fs; st[1].pName = "main"; st[1].pSpecializationInfo = &sp;
+    ia.topology = VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST; vp.viewportCount = vp.scissorCount = 1;
+    rs.polygonMode = VK_POLYGON_MODE_FILL; rs.cullMode = VK_CULL_MODE_NONE; rs.lineWidth = 1.0f; mi.rasterizationSamples = samples;
+    ds.depthCompareOp = VK_COMPARE_OP_ALWAYS;
+    ba.blendEnable = add ? VK_TRUE : VK_FALSE; ba.srcColorBlendFactor = ba.dstColorBlendFactor = ba.srcAlphaBlendFactor = VK_BLEND_FACTOR_ONE; ba.colorWriteMask = 15;
+    bs.attachmentCount = 1; bs.pAttachments = &ba; di.dynamicStateCount = 2; di.pDynamicStates = dy;
+    ci.stageCount = 2; ci.pStages = st; ci.pVertexInputState = &vi; ci.pInputAssemblyState = &ia; ci.pViewportState = &vp; ci.pRasterizationState = &rs;
+    ci.pMultisampleState = &mi; ci.pDepthStencilState = depth ? &ds : NULL; ci.pColorBlendState = &bs; ci.pDynamicState = &di; ci.layout = V.post_pl; ci.renderPass = pass;
+    return good(vkCreateGraphicsPipelines(V.dev, VK_NULL_HANDLE, 1, &ci, NULL, p), "effects");
+}
+
+static int post_set(VkDescriptorPool pool, VkDescriptorSet *set, VkImageView view) {
+    VkDescriptorSetAllocateInfo ai = {VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO};
+    VkDescriptorImageInfo ii = {sampler(1, GFX_ADDR_CLAMP, 0, 0), view, L_TEX};
+    VkWriteDescriptorSet w = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET};
+    ai.descriptorPool = pool; ai.descriptorSetCount = 1; ai.pSetLayouts = &V.dsl;
+    if (!good(vkAllocateDescriptorSets(V.dev, &ai, set), "effects")) return 0;
+    w.dstSet = *set; w.descriptorCount = 1; w.descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER; w.pImageInfo = &ii;
+    vkUpdateDescriptorSets(V.dev, 1, &w, 0, NULL);
+    return 1;
+}
+
+/* all that the effects need, when the renderer starts */
+static int post_make(void) {
+    const VkFormat fmt = VK_FORMAT_R16G16B16A16_SFLOAT;
+    VkDescriptorSetLayout dsl[2];
+    VkPushConstantRange pr = {VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof(PostPush)};
+    VkPipelineLayoutCreateInfo pi = {VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO};
+    VkShaderModuleCreateInfo mi = {VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO};
+    VkDescriptorPoolSize ps = {VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, GLOWS + 1};
+    VkDescriptorPoolCreateInfo dpi = {VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO};
+    VkDescriptorPool pool;
+    uint32_t w = V.W, h = V.H;
+    int i, k;
+    dsl[0] = dsl[1] = V.dsl;
+    pi.setLayoutCount = 2; pi.pSetLayouts = dsl; pi.pushConstantRangeCount = 1; pi.pPushConstantRanges = &pr;
+    if (!good(vkCreatePipelineLayout(V.dev, &pi, NULL, &V.post_pl), "effects")) return 0;
+    mi.codeSize = sizeof spv_post_vert; mi.pCode = spv_post_vert; if (!good(vkCreateShaderModule(V.dev, &mi, NULL, &V.post_vs), "effects")) return 0;
+    mi.codeSize = sizeof spv_glow_frag; mi.pCode = spv_glow_frag; if (!good(vkCreateShaderModule(V.dev, &mi, NULL, &V.glow_fs), "effects")) return 0;
+    mi.codeSize = sizeof spv_look_frag; mi.pCode = spv_look_frag; if (!good(vkCreateShaderModule(V.dev, &mi, NULL, &V.look_fs), "effects")) return 0;
+    for (i = 0; i < 2; i++) {
+        VkAttachmentDescription a;
+        VkAttachmentReference rc = {0, L_ATT};
+        VkSubpassDescription sp;
+        VkSubpassDependency d[2];
+        VkRenderPassCreateInfo ci = {VK_STRUCTURE_TYPE_RENDER_PASS_CREATE_INFO};
+        memset(&a, 0, sizeof a); memset(&sp, 0, sizeof sp); memset(d, 0, sizeof d);
+        a.format = fmt; a.samples = VK_SAMPLE_COUNT_1_BIT; a.loadOp = i ? VK_ATTACHMENT_LOAD_OP_LOAD : VK_ATTACHMENT_LOAD_OP_DONT_CARE; a.storeOp = VK_ATTACHMENT_STORE_OP_STORE;
+        a.stencilLoadOp = VK_ATTACHMENT_LOAD_OP_DONT_CARE; a.stencilStoreOp = VK_ATTACHMENT_STORE_OP_DONT_CARE;
+        a.initialLayout = i ? L_TEX : L_NEW; a.finalLayout = L_TEX;
+        sp.pipelineBindPoint = VK_PIPELINE_BIND_POINT_GRAPHICS; sp.colorAttachmentCount = 1; sp.pColorAttachments = &rc;
+        d[0].srcSubpass = VK_SUBPASS_EXTERNAL;        /* after the step before it, and after the last frame's use */
+        d[0].srcStageMask = VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT | VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT; d[0].srcAccessMask = VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT;
+        d[0].dstStageMask = d[0].srcStageMask; d[0].dstAccessMask = VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_COLOR_ATTACHMENT_READ_BIT | VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT;
+        d[1].dstSubpass = VK_SUBPASS_EXTERNAL;
+        d[1].srcStageMask = VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT; d[1].srcAccessMask = VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT;
+        d[1].dstStageMask = VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT; d[1].dstAccessMask = VK_ACCESS_SHADER_READ_BIT;
+        ci.attachmentCount = 1; ci.pAttachments = &a; ci.subpassCount = 1; ci.pSubpasses = &sp; ci.dependencyCount = 2; ci.pDependencies = d;
+        if (!good(vkCreateRenderPass(V.dev, &ci, NULL, &V.glow_pass[i]), "effects")) return 0;
+    }
+    for (i = 0; i < 3; i++) if (!post_pipe(&V.glow_pipe[i], V.glow_fs, i, 0, V.glow_pass[i == 2], VK_SAMPLE_COUNT_1_BIT, i == 2, 0)) return 0;
+    for (i = 0; i < 3; i++)
+        for (k = 0; k < 2; k++)
+            if ((i || k) && !post_pipe(&V.look_pipe[i][k], V.look_fs, i, k, V.pass[V.main.ms][0], V.samples, 0, 1)) return 0;
+    dpi.maxSets = GLOWS + 1; dpi.poolSizeCount = 1; dpi.pPoolSizes = &ps;
+    if (!good(vkCreateDescriptorPool(V.dev, &dpi, NULL, &pool), "effects") || !post_set(pool, &V.picture_set, V.picture.view)) return 0;
+    do { w = (w + 1) / 2; h = (h + 1) / 2; } while (h > 800);          /* as wide on the screen at every resolution, and never much work */
+    for (i = 0; i < GLOWS; i++, w = SDL_max((w + 1) / 2, 1u), h = SDL_max((h + 1) / 2, 1u)) {
+        VkFramebufferCreateInfo fi = {VK_STRUCTURE_TYPE_FRAMEBUFFER_CREATE_INFO};
+        Glow *g = &V.g[i];
+        if (!image_make(&g->im, w, h, 1, fmt, VK_SAMPLE_COUNT_1_BIT, VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT, COLOR)) return 0;
+        g->w = w; g->h = h;
+        fi.renderPass = V.glow_pass[0]; fi.attachmentCount = 1; fi.pAttachments = &g->im.view; fi.width = w; fi.height = h; fi.layers = 1;
+        if (!good(vkCreateFramebuffer(V.dev, &fi, NULL, &g->fb), "effects") || !post_set(pool, &g->set, g->im.view)) return 0;
+        turn(V.f->cb, g->im.img, COLOR, 0, 1, L_NEW, L_TEX);
+    }
+    return 1;
+}
+
+static void glow_step(int step, const Glow *to, VkDescriptorSet from, float tx, float ty, const float area[4]) {
+    VkRenderPassBeginInfo bi = {VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO};
+    VkViewport vp = {0, 0, (float)to->w, (float)to->h, 0, 1};
+    VkRect2D sc = {{0, 0}, {to->w, to->h}};
+    PostPush u = {tx, ty, 0, 0, {area[0], area[1], area[2], area[3]}};
+    bi.renderPass = V.glow_pass[step == 2]; bi.framebuffer = to->fb; bi.renderArea = sc;
+    vkCmdBeginRenderPass(V.f->cb, &bi, VK_SUBPASS_CONTENTS_INLINE);
+    vkCmdBindPipeline(V.f->cb, VK_PIPELINE_BIND_POINT_GRAPHICS, V.glow_pipe[step]);
+    vkCmdSetViewport(V.f->cb, 0, 1, &vp); vkCmdSetScissor(V.f->cb, 0, 1, &sc);
+    vkCmdBindDescriptorSets(V.f->cb, VK_PIPELINE_BIND_POINT_GRAPHICS, V.post_pl, 0, 1, &from, 0, NULL);
+    vkCmdPushConstants(V.f->cb, V.post_pl, VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof u, &u);
+    vkCmdDraw(V.f->cb, 3, 1, 0, 0);
+    vkCmdEndRenderPass(V.f->cb);
+}
+
+/* the scene in V.scene is drawn; the gauges come next */
+static void scene_done(void) {
+    const int *a = V.scene, large = (int64_t)(a[2] - a[0]) * (a[3] - a[1]) * 4 > (int64_t)V.W * V.H;
+    const int glow = V.glow && large && V.lamps, look = V.look;
+    int i;
+    V.tested = V.lamps = 0;
+    if (!(glow || look) || a[2] <= a[0] || a[3] <= a[1]) return;
+    for (i = 0; i < V.ndone; i++) if (!memcmp(V.done_at[i], a, sizeof V.done_at[i])) return;        /* once each */
+    if (V.ndone < 8) memcpy(V.done_at[V.ndone++], a, sizeof V.done_at[0]);
+    pass_end();
+    if (V.main.ms) resolve();
+    else {
+        turn(V.f->cb, V.main.color.img, COLOR, 0, 1, L_ATT, L_SRC);
+        turn(V.f->cb, V.picture.img, COLOR, 0, 1, L_NEW, L_DST);
+        blit(&V.main.color, V.picture.img, 0, 0, (int)V.W, (int)V.H);
+        turn(V.f->cb, V.main.color.img, COLOR, 0, 1, L_SRC, L_ATT);
+        turn(V.f->cb, V.picture.img, COLOR, 0, 1, L_DST, L_SRC);
+    }
+    turn(V.f->cb, V.picture.img, COLOR, 0, 1, L_SRC, L_TEX);
+    if (glow) {
+        const float area[4] = {(float)a[0] / (float)V.W, (float)a[1] / (float)V.H, (float)a[2] / (float)V.W, (float)a[3] / (float)V.H};
+        glow_step(0, &V.g[0], V.picture_set, 1.0f / (float)V.g[0].w, 1.0f / (float)V.g[0].h, area);
+        for (i = 1; i < GLOWS; i++) glow_step(1, &V.g[i], V.g[i - 1].set, 1.0f / (float)V.g[i - 1].w, 1.0f / (float)V.g[i - 1].h, area);
+        for (i = GLOWS - 2; i >= 0; i--) glow_step(2, &V.g[i], V.g[i + 1].set, 1.0f / (float)V.g[i + 1].w, 1.0f / (float)V.g[i + 1].h, area);
+    }
+    pass_begin();
+    {
+        PostPush u = {0, 0, (V.glow > 1 ? 3.0f : 1.4f) * (float)(a[3] - a[1]) / (float)V.H, 0, {0, 0, 1, 1}};
+        VkRect2D sc = {{a[0], a[1]}, {(uint32_t)(a[2] - a[0]), (uint32_t)(a[3] - a[1])}};
+        VkDescriptorSet set[2];
+        set[0] = V.picture_set; set[1] = V.g[0].set;
+        vkCmdBindPipeline(V.f->cb, VK_PIPELINE_BIND_POINT_GRAPHICS, V.look_pipe[look][glow]);
+        vkCmdSetScissor(V.f->cb, 0, 1, &sc);
+        vkCmdBindDescriptorSets(V.f->cb, VK_PIPELINE_BIND_POINT_GRAPHICS, V.post_pl, 0, 2, set, 0, NULL);
+        vkCmdPushConstants(V.f->cb, V.post_pl, VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof u, &u);
+        vkCmdDraw(V.f->cb, 3, 1, 0, 0);
+    }
+    pass_end();
+    turn(V.f->cb, V.picture.img, COLOR, 0, 1, L_TEX, L_SRC);
+    V.cur_pipe = VK_NULL_HANDLE; V.cur_set = VK_NULL_HANDLE; V.cur_buf = VK_NULL_HANDLE; V.push_ok = 0;
+}
+
+void vk_effects(int glow, int look, int race) {
+    if (V.tested && !race) scene_done();
+    V.glow = SDL_clamp(glow, 0, 2); V.look = SDL_clamp(look, 0, 2); V.race = race;
+}
+
+/* A light: small sprites flat to the viewer. In the sky (before anything with a depth test) that is the sun or the
+ * moon; in the scene those that are added to it: head and tail lights, police lights, street lamps, sparks. The
+ * light that headlights throw on the road is not flat, and its texture is larger. */
+static int is_lamp(const GfxState *s, int prim, const GfxVertex *v, uint32_t n) {
+    const Tex *t;
+    uint32_t i;
+    if (prim != GFX_TRIS || !s->blend || s->tex <= 0 || s->tex >= MAX_TEX || n < 3) return 0;
+    t = &V.tex[s->tex];
+    if (!t->made || t->im.w > 64 || t->im.h > 64) return 0;
+    if (s->depth_test ? s->blend_fn != GFX_BLEND_ADD : V.ndone || V.tested || n != 6 || s->blend_fn > GFX_BLEND_ADD || SDL_fabsf(v[0].x - v[1].x) + SDL_fabsf(v[0].x - v[2].x) > (float)V.W * 0.5f) return 0;
+    for (i = 0; i + 2 < n; i += 3) if (v[i].rhw != v[i + 1].rhw || v[i].rhw != v[i + 2].rhw) return 0;
+    return 1;
+}
+
 void vk_draw(const GfxState *s, int prim, const GfxVertex *v, uint32_t n) {
-    draw_with(s, prim, v, n, s->tex > 0 && s->tex < MAX_TEX && V.tex[s->tex].made ? &V.tex[s->tex] : NULL);
+    int lamp = 0;
+    if (V.race && !V.is_small && (V.glow || V.look)) {
+        if (V.tested && !s->depth_test) scene_done();
+        if (V.glow) { lamp = is_lamp(s, prim, v, n) ? 2 : 1; V.lamps += lamp == 2; }
+        if (s->depth_test) {
+            V.tested++;
+            V.scene[0] = SDL_clamp(V.sx0, 0, (int)V.W); V.scene[1] = SDL_clamp(V.sy0, 0, (int)V.H);
+            V.scene[2] = SDL_clamp(V.sx1, 0, (int)V.W); V.scene[3] = SDL_clamp(V.sy1, 0, (int)V.H);
+        }
+    }
+    draw_with(s, prim, v, n, s->tex > 0 && s->tex < MAX_TEX && V.tex[s->tex].made ? &V.tex[s->tex] : NULL, lamp);
 }
 
 void vk_viewport(int x0, int y0, int x1, int y1) {
@@ -653,7 +868,8 @@ void vk_clear(int x0, int y0, int x1, int y1, uint32_t color, int clear_color, i
     float c[4];
     x0 = SDL_clamp(x0, 0, (int)t->w); y0 = SDL_clamp(y0, 0, (int)t->h); x1 = SDL_clamp(x1, 0, (int)t->w); y1 = SDL_clamp(y1, 0, (int)t->h);
     if (x1 <= x0 || y1 <= y0 || !(clear_color || clear_depth)) return;
-    c[0] = ((color >> 16) & 255) / 255.0f; c[1] = ((color >> 8) & 255) / 255.0f; c[2] = (color & 255) / 255.0f; c[3] = 1;
+    if (V.tested) scene_done();          /* the next view of a split screen starts */
+    c[0] = ((color >> 16) & 255) / 255.0f; c[1] = ((color >> 8) & 255) / 255.0f; c[2] = (color & 255) / 255.0f; c[3] = V.glow && V.race ? 0 : 1;
     if (!V.in_pass && !x0 && !y0 && x1 == (int)t->w && y1 == (int)t->h) {       /* the whole surface before anything is drawn: the pass starts with it, which GPUs do fastest */
         if (clear_color) { memcpy(V.pend_color, c, sizeof c); V.pend |= 1; }
         if (clear_depth) V.pend |= 2;
@@ -701,7 +917,7 @@ void vk_write_rows(const uint32_t *argb, uint32_t y0, uint32_t y1, uint32_t widt
     for (i = 0; i < 6; i++) { q[i].rhw = 1; q[i].color = 0xFFFFFFFFu; q[i].spec = 0xFF000000u; }
     s.texop = GFX_TEX_DECAL;
     vk_viewport(0, 0, (int)t->w, (int)t->h);
-    draw_with(&s, GFX_TRIS, q, 6, &V.screen);
+    draw_with(&s, GFX_TRIS, q, 6, &V.screen, 0);
     vk_viewport(sx0, sy0, sx1, sy1);
 }
 
@@ -837,6 +1053,8 @@ void vk_present(int vsync, int r[4], const VkHooks *hk) {
     VkResult e = VK_NOT_READY;
     uint32_t at = 0;
     int ww = 0, wh = 0, shown = 0, back = 0;
+    if (V.tested) scene_done();
+    V.ndone = 0;
     pass_end();
     if (V.is_small) {                    /* the mode-sized surface, scaled into the display one */
         int x0 = SDL_clamp(V.dx, 0, (int)V.W), y0 = SDL_clamp(V.dy, 0, (int)V.H), x1 = SDL_clamp(V.dx + V.dw, x0, (int)V.W), y1 = SDL_clamp(V.dy + V.dh, y0, (int)V.H);
@@ -946,13 +1164,13 @@ static VkSampleCountFlagBits samples_for(int want) {
 static int surfaces(void) {
     if (V.W > V.prop.limits.maxImageDimension2D || V.H > V.prop.limits.maxImageDimension2D) return 0;
     if (!target_make(&V.main, V.W, V.H, V.samples != VK_SAMPLE_COUNT_1_BIT)) return 0;
-    if (image_make(&V.picture, V.W, V.H, 1, COLOR_FMT, VK_SAMPLE_COUNT_1_BIT, VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT, COLOR)) return 1;
+    if (image_make(&V.picture, V.W, V.H, 1, COLOR_FMT, VK_SAMPLE_COUNT_1_BIT, VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_SAMPLED_BIT, COLOR)) return 1;
     vkDestroyFramebuffer(V.dev, V.main.fb, NULL); image_kill(&V.main.color); image_kill(&V.main.depth);
     memset(&V.main, 0, sizeof V.main);
     return 0;
 }
 
-static int start(SDL_Window *win, int samples, float aniso, char *err, size_t errlen) {
+static int start(SDL_Window *win, uint32_t less_w, uint32_t less_h, int samples, float aniso, char *err, size_t errlen) {
     PFN_vkGetInstanceProcAddr gipa = (PFN_vkGetInstanceProcAddr)SDL_Vulkan_GetVkGetInstanceProcAddr();
     PFN_vkCreateInstance create;
     PFN_vkEnumerateInstanceVersion version;
@@ -1022,19 +1240,19 @@ static int start(SDL_Window *win, int samples, float aniso, char *err, size_t er
         if (!good(vkCreateDescriptorSetLayout(V.dev, &li, NULL, &V.dsl), "layout")) return 0;
         pi.setLayoutCount = 1; pi.pSetLayouts = &V.dsl; pi.pushConstantRangeCount = 1; pi.pPushConstantRanges = &pr;
         if (!good(vkCreatePipelineLayout(V.dev, &pi, NULL, &V.pl), "layout")) return 0;
-        mi.codeSize = sizeof spv_vert; mi.pCode = spv_vert;
+        mi.codeSize = sizeof spv_game_vert; mi.pCode = spv_game_vert;
         if (!good(vkCreateShaderModule(V.dev, &mi, NULL, &V.vs), "shader")) return 0;
-        mi.codeSize = sizeof spv_frag; mi.pCode = spv_frag;
+        mi.codeSize = sizeof spv_game_frag; mi.pCode = spv_game_frag;
         if (!good(vkCreateShaderModule(V.dev, &mi, NULL, &V.fs), "shader")) return 0;
     }
     {   /* a size or anti-aliasing that is too much for the card: less, as gfx_gl.c's targets() */
-        const struct { uint32_t w, h; int s; } t[] = {{V.W, V.H, samples}, {V.W, V.H, 0}, {1920, 1080, samples}, {1920, 1080, 0}, {1280, 720, 0}, {640, 480, 0}};
-        for (i = 0; i < 6; i++) {
+        const struct { uint32_t w, h; int s; } t[] = {{V.W, V.H, samples}, {V.W, V.H, 0}, {less_w, less_h, samples}, {less_w, less_h, 0}, {1920, 1080, samples}, {1920, 1080, 0}, {1280, 720, 0}, {640, 480, 0}};
+        for (i = 0; i < 8; i++) {
             V.W = t[i].w; V.H = t[i].h; V.samples = samples_for(t[i].s); g_fail = VK_SUCCESS;
             if (!V.pass[0][0] || i) { memset(V.pass, 0, sizeof V.pass); if (!passes_make()) return 0; }
             if (surfaces()) break;
         }
-        if (i == 6) return 0;
+        if (i == 8) return 0;
         if (i) rt_log("gfx: %ux%u with %dx anti-aliasing is more than this graphics card can do: %ux%u with %dx", t[0].w, t[0].h, samples ? samples : 1, V.W, V.H, (int)V.samples);
     }
     if (!swap_make(1) && g_fail < 0) { snprintf(err, errlen, "Vulkan cannot show in this window"); return 0; }
@@ -1043,6 +1261,7 @@ static int start(SDL_Window *win, int samples, float aniso, char *err, size_t er
     tex_make(&V.white, 1, 1, 1);
     { const uint32_t w = 0xFFFFFFFFu; tex_put(&V.white, 0, 0, 1, 1, &w); }
     target_first(&V.main);
+    if (!post_make()) return 0;
     V.sx1 = (int)V.W; V.sy1 = (int)V.H;
     if (g_fail < 0) return 0;
     n = V.prop.apiVersion;
@@ -1052,9 +1271,9 @@ static int start(SDL_Window *win, int samples, float aniso, char *err, size_t er
     return 1;
 }
 
-int vk_start(SDL_Window *win, uint32_t *width, uint32_t *height, int *samples, float *aniso, char *err, size_t errlen) {
+int vk_start(SDL_Window *win, uint32_t *width, uint32_t *height, uint32_t less_w, uint32_t less_h, int *samples, float *aniso, char *err, size_t errlen) {
     V.win = win; V.W = *width; V.H = *height;
-    if (start(win, *samples, *aniso, err, errlen)) {
+    if (start(win, less_w, less_h, *samples, *aniso, err, errlen)) {
         g_trying = 0;
         *width = V.W; *height = V.H; *samples = V.samples == VK_SAMPLE_COUNT_1_BIT ? 0 : (int)V.samples; *aniso = V.aniso;
         return 1;

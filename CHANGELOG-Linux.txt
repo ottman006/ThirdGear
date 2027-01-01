@@ -1,3 +1,23 @@
+ThirdGear, version 1.7
+
+New, all off until you choose them (launcher, Graphics and sound)
+- Glow: headlights, tail lights, police lights, street lamps, sparks and the sun. Soft or strong.
+  Needs the Vulkan engine.
+- Colors: Original, Vivid or Warm sunset. Needs the Vulkan engine. While you drive, F10 or pressing
+  the controller's right stick in goes to the next one, and it is kept. A back button can do it
+  too: Controllers, "Next colors".
+- Supersampling: draws the game 1.5 or 2 times larger each way and shrinks it to your screen, for
+  cleaner fences, wires and trees. Works in both engines. It needs a strong graphics card.
+- Glow and colors leave the gauges, the map and the menus as they are.
+
+Changed
+- The FPS counter (F11) says which graphics engine draws.
+
+Good to know
+- The Vulkan engine has now run on an Intel UHD Graphics 630, an AMD RX 6800 XT and an NVIDIA
+  RTX 2070. The glow and the colors are new and have not run on a real graphics card yet.
+
+
 ThirdGear, version 1.6
 
 New

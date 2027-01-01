@@ -486,13 +486,21 @@ static int sure, asked, update_back = S_HOME;
 static void scr_gfx(void) {
     page_begin("Graphics and sound");
     choice(&port, "Resolution", "resolution", "auto", res, nres, "How sharp races are. A lower one runs faster on weak graphics.");
-    CHOICE(&port, "Graphics engine", "renderer", "opengl", "Both look the same. Vulkan is new: it is what later improvements build on. Where it does not start, OpenGL takes over.", {"opengl", "OpenGL"}, {"vulkan", "Vulkan (new)"});
+    CHOICE(&port, "Graphics engine", "renderer", "opengl", "Vulkan is new, and has the glow and the colors below. Without those the two look the same. Where it does not start, OpenGL takes over.", {"opengl", "OpenGL"}, {"vulkan", "Vulkan (new)"});
     CHOICE(&port, "Full screen", "fullscreen", "0", "Start in full screen. Alt+Enter switches while you play.", ONOFF);
     CHOICE(&port, "Picture shape", "aspect", "16:9", "Widescreen shows more to the sides. 4:3 is the original picture.", {"16:9", "Widescreen"}, {"4:3", "Original 4:3"});
     CHOICE(&port, "Edge smoothing", "antialias", "4", "Smooths jagged edges. Turn it down if races are not smooth.", {"0", "Off"}, {"2", "2x"}, {"4", "4x"}, {"8", "8x"});
     CHOICE(&port, "Road sharpness", "anisotropy", "16", "Keeps the road sharp in the distance.", {"1", "Lowest"}, {"2", "2x"}, {"4", "4x"}, {"8", "8x"}, {"16", "Highest"});
+    CHOICE(&port, "Supersampling", "supersample", "1", "Draws the game larger and shrinks it to your screen: cleaner fences, wires and trees. Needs a strong graphics card. Try Edge smoothing at 2x with it.", {"1", "Off"}, {"1.5", "1.5x"}, {"2", "2x"});
+    if (!strcasecmp(conf_get(&port, "renderer", "opengl"), "vulkan")) {
+        CHOICE(&port, "Glow", "glow", "off", "Headlights, tail lights, police lights, street lamps and the sun glow.", {"off", "Off"}, {"soft", "Soft"}, {"strong", "Strong"});
+        CHOICE(&port, "Colors", "colors", "original", "While you drive, F10 or pressing the right stick in goes to the next one.", {"original", "Original"}, {"vivid", "Vivid"}, {"sunset", "Warm sunset"});
+    } else {
+        row("Glow", "Needs Vulkan", "Set Graphics engine to Vulkan to use this.", 0);
+        row("Colors", "Needs Vulkan", "Set Graphics engine to Vulkan to use this.", 0);
+    }
     CHOICE(&port, "Smooth distance", "mipmaps", "1", "On stops far scenery from shimmering. Off is the original look.", ONOFF);
-    CHOICE(&port, "FPS counter", "fps_counter", "0", "Shows frames per second in the corner. F11 switches it while you play.", ONOFF);
+    CHOICE(&port, "FPS counter", "fps_counter", "0", "Shows frames per second and the graphics engine. F11 switches it while you play.", ONOFF);
     CHOICE(&port, "3D sound", "sound_3d", "1", "Lets you choose 3D sound in the game's own sound menu.", ONOFF);
     CHOICE(&port, "Speakers", "sound_channels", "0", "For 3D sound. Automatic follows your system.", {"0", "Automatic"}, {"2", "Stereo"}, {"4", "Quad"}, {"6", "5.1"}, {"8", "7.1"});
     CHOICE(&port, "Language", "language", "game", "The game's text. Speech follows when your copy has it.", {"game", "As your copy"}, {"english", "English"}, {"german", "German"}, {"french", "French"}, {"spanish", "Spanish"}, {"italian", "Italian"}, {"swedish", "Swedish"});
@@ -541,7 +549,7 @@ static void scr_ctrl(void) {
     static const char *const bk[4] = {"back_r4", "back_l4", "back_r5", "back_l5"}, *const bl[4] = {"Back button R4", "Back button L4", "Back button R5", "Back button L5"},
                       *const bd[4] = {"shift_up", "shift_down", "lights", "horn"};
     static const Opt act[] = {{"shift_up", "Shift up"}, {"shift_down", "Shift down"}, {"handbrake", "Handbrake"}, {"camera", "Camera"}, {"horn", "Horn / siren"},
-                              {"reset_car", "Reset car"}, {"look_behind", "Look behind"}, {"lights", "Headlights"}, {"spike_strip", "Spike strip"}, {"none", "Nothing"}};
+                              {"reset_car", "Reset car"}, {"look_behind", "Look behind"}, {"lights", "Headlights"}, {"spike_strip", "Spike strip"}, {"color_look", "Next colors"}, {"none", "Nothing"}};
     char v[200];
     int i;
     page_begin("Controllers");

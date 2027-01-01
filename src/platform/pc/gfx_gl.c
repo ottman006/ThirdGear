@@ -30,6 +30,7 @@
 
 void input_sdl_init(void);
 void input_sdl_event(const SDL_Event *e);
+int input_look_button(const SDL_Event *e);
 
 int gfx_fullscreen = -1;                /* main_pc.c: --fullscreen 1, --windowed 0; -1: port.txt fullscreen */
 
@@ -48,7 +49,7 @@ typedef struct Cmd {
 #define MAX_TEX 8192
 
 static struct {
-    uint32_t W, H;
+    uint32_t W, H, bw, bh;               /* bw x bh: without supersampling */
     SDL_Thread *thread;
     SDL_Mutex *m;
     SDL_Condition *cv, *frame_cv;
@@ -194,7 +195,7 @@ static int targets_try(void) {
 static void targets(void) {
     const uint32_t W = G.W, H = G.H;
     const int S = G.samples;
-    const struct { uint32_t w, h; int s; } t[] = {{W, H, S}, {W, H, 0}, {1920, 1080, S}, {1920, 1080, 0}, {1280, 720, 0}, {640, 480, 0}};
+    const struct { uint32_t w, h; int s; } t[] = {{W, H, S}, {W, H, 0}, {G.bw, G.bh, S}, {G.bw, G.bh, 0}, {1920, 1080, S}, {1920, 1080, 0}, {1280, 720, 0}, {640, 480, 0}};
     size_t i;
     for (i = 0; i < sizeof t / sizeof t[0]; i++) {
         G.W = t[i].w; G.H = t[i].h; G.samples = t[i].s;
@@ -458,9 +459,11 @@ static void resolve(void) {
     glEnable(GL_SCISSOR_TEST);
 }
 
-/* The frames-per-second counter (port.txt fps_counter = 1; F11 shows and hides it): drawn over the
+/* The frames-per-second counter (port.txt fps_counter = 1; F11 shows and hides it), with what draws: over the
  * finished picture with small cleared rectangles, so it changes no state the game's drawing uses. */
 static int fps_on = -1;
+static char told[48];                   /* a few words shown there for a moment */
+static uint64_t told_until;
 static void gl_fill(int x, int y, int w, int h, uint32_t argb) {
     glClearColor((argb >> 16 & 255) / 255.0f, (argb >> 8 & 255) / 255.0f, (argb & 255) / 255.0f, 1);
     glScissor(x, y, w, h); glClear(GL_COLOR_BUFFER_BIT);
@@ -469,28 +472,57 @@ static int fps_top;                     /* Vulkan counts rows from the top: the 
 static void vk_fill_up(int x, int y, int w, int h, uint32_t argb) { vk_fill(x, fps_top - y - h, w, h, argb); }
 static void fps_draw(int px, int py, int pw, int ph) {
     void (*fill)(int x, int y, int w, int h, uint32_t argb) = G.vk ? vk_fill_up : gl_fill;
-    static const uint16_t font[] = {0x7B6F, 0x2C97, 0x73E7, 0x73CF, 0x5BC9, 0x79CF, 0x79EF, 0x7292, 0x7BEF, 0x7BCF,   /* 0..9, 3 x 5, top row first */
-                                    0x79E4, 0x7BE4, 0x79CF};                                                           /* F P S */
+    /* 3 x 5 dots, top row first */
+    static const uint16_t digit[] = {0x7B6F, 0x2C97, 0x73E7, 0x73CF, 0x5BC9, 0x79CF, 0x79EF, 0x7292, 0x7BEF, 0x7BCF};
+    static const uint16_t letter[] = {0x2BED, 0x6BAE, 0x3923, 0x6B6E, 0x79E7, 0x79E4, 0x396B, 0x5BED, 0x7497, 0x126A, 0x5BAD, 0x4927, 0x5FED,
+                                      0x6B6D, 0x7B6F, 0x7BE4, 0x7B79, 0x7BF5, 0x79CF, 0x7492, 0x5B6F, 0x5B6A, 0x5BFD, 0x5AAD, 0x5A92, 0x72A7};
     static uint64_t from; static int frames, fps;
-    uint64_t now;
-    int c[8], n = 0, k, i, s, x, y;
+    uint64_t now = SDL_GetTicks();
+    char t[96] = "";
+    int n, k, i, s, x, y;
     if (fps_on < 0) fps_on = !x86_det && rt_cfg_int("fps_counter", 0) != 0;
-    if (!fps_on) return;
-    now = SDL_GetTicks(); frames++;
+    frames++;
     if (!from) from = now;
     if (now - from >= 500) { fps = (int)((frames * 1000ull + (now - from) / 2) / (now - from)); from = now; frames = 0; }
-    if (fps > 99) c[n++] = fps / 100 % 10;
-    if (fps > 9) c[n++] = fps / 10 % 10;
-    c[n++] = fps % 10; c[n++] = -1; c[n++] = 10; c[n++] = 11; c[n++] = 12;
+    if (fps_on) snprintf(t, sizeof t, "%d FPS %s", fps, G.vk ? "VULKAN" : "OPENGL");
+    if (now < told_until) snprintf(t + strlen(t), sizeof t - strlen(t), "%s%s", fps_on ? "   " : "", told);
+    if (!(n = (int)strlen(t))) return;
     s = ph / 240 > 1 ? ph / 240 : 1;
     x = px + (pw - n * 4 * s) / 2; y = py + 3 * s;             /* bottom middle: clear of the game's gauges, map and list */
     fps_top = 2 * py + ph;
     if (!G.vk) glEnable(GL_SCISSOR_TEST);
     fill(x - 2 * s, y - 2 * s, n * 4 * s + 3 * s, 9 * s, 0xFF000000u);
-    for (k = 0; k < n; k++)
-        for (i = 0; i < 15 && c[k] >= 0; i++)
-            if (font[c[k]] >> (14 - i) & 1) fill(x + (k * 4 + i % 3) * s, y + (4 - i / 3) * s, s, s, 0xFFFFC233u);
+    for (k = 0; k < n; k++) {
+        const int f = t[k] >= '0' && t[k] <= '9' ? digit[t[k] - '0'] : t[k] >= 'A' && t[k] <= 'Z' ? letter[t[k] - 'A'] : t[k] == ':' ? 0x0410 : 0;
+        for (i = 0; i < 15; i++)
+            if (f >> (14 - i) & 1) fill(x + (k * 4 + i % 3) * s, y + (4 - i / 3) * s, s, s, 0xFFFFC233u);
+    }
     if (!G.vk) glDisable(GL_SCISSOR_TEST);
+}
+
+/* Glow and colours (port.txt glow = off, soft or strong; colors = original, vivid or sunset), in Vulkan only.
+ * F10, or a controller's right stick pressed in, goes to the next colours while you drive, and that is kept. */
+static int fx_glow = -1, fx_look;
+static const char *const look_key[] = {"original", "vivid", "sunset"}, *const look_name[] = {"ORIGINAL", "VIVID", "WARM SUNSET"};
+static void effects(int race) {
+    if (fx_glow < 0) {
+        const char *g = rt_cfg_str("glow", "off"), *c = rt_cfg_str("colors", "original");
+        int i;
+        fx_glow = !SDL_strcasecmp(g, "soft") ? 1 : !SDL_strcasecmp(g, "strong") ? 2 : 0;
+        for (i = 0; i < 3; i++) if (!SDL_strcasecmp(c, look_key[i])) fx_look = i;
+        if (fx_glow || fx_look) rt_log("gfx: glow %s, colors %s", fx_glow == 2 ? "strong" : fx_glow ? "soft" : "off", look_key[fx_look]);
+    }
+    vk_effects(fx_glow, fx_look, race);
+}
+static void next_look(void) {
+    if (!rt_race_display) return;
+    if (G.vk) {
+        effects(1);
+        fx_look = (fx_look + 1) % 3;
+        rt_cfg_save("colors", look_key[fx_look]);
+        snprintf(told, sizeof told, "COLORS: %s", look_name[fx_look]);
+    } else snprintf(told, sizeof told, "COLORS NEED VULKAN");
+    told_until = SDL_GetTicks() + 2000;
 }
 
 static void present_vk(int vsync) {
@@ -570,7 +602,7 @@ static void execute_vk(Cmd *c) {
     switch (c->op) {
     case C_VIEWPORT: vk_viewport(i[0], i[1], i[2], i[3]); break;
     case C_CLEAR: vk_clear(i[0], i[1], i[2], i[3], c->u, i[4], i[5]); break;
-    case C_DRAW: vk_draw(&c->st, i[0], (const GfxVertex *)c->data, (uint32_t)i[1]); break;
+    case C_DRAW: effects(c->u != 0); vk_draw(&c->st, i[0], (const GfxVertex *)c->data, (uint32_t)i[1]); break;
     case C_TEXNEW: vk_tex_new(i[0], (uint32_t)i[1], (uint32_t)i[2], (uint32_t)i[3]); break;
     case C_TEXUP: vk_tex_upload(i[0], (uint32_t)i[1], (uint32_t)i[2], (uint32_t)i[3], (const uint32_t *)c->data); break;
     case C_TEXFREE: vk_tex_free(i[0]); break;
@@ -655,7 +687,7 @@ static int start_vk(void) {
     G.aniso = (float)rt_cfg_int("anisotropy", 16);
     G.win = window(SDL_WINDOW_VULKAN);
     if (!G.win) snprintf(why, sizeof why, "%s", SDL_GetError());
-    else if (vk_start(G.win, &G.W, &G.H, &G.samples, &G.aniso, why, sizeof why)) { G.TW = G.W; G.TH = G.H; return 1; }
+    else if (vk_start(G.win, &G.W, &G.H, G.bw, G.bh, &G.samples, &G.aniso, why, sizeof why)) { G.TW = G.W; G.TH = G.H; return 1; }
     rt_log("gfx: no Vulkan (%s): OpenGL draws", why);
     if (G.win) SDL_DestroyWindow(G.win);
     G.win = NULL;
@@ -695,6 +727,7 @@ static int render_thread(void *arg) {
             else if (e.type == SDL_EVENT_KEY_DOWN && !e.key.repeat && e.key.key == SDLK_RETURN && (e.key.mod & SDL_KMOD_ALT))
                 SDL_SetWindowFullscreen(G.win, !(SDL_GetWindowFlags(G.win) & SDL_WINDOW_FULLSCREEN));   /* Alt+Enter: full screen */
             else if (e.type == SDL_EVENT_KEY_DOWN && !e.key.repeat && e.key.key == SDLK_F11) fps_on = fps_on != 1;
+            else if ((e.type == SDL_EVENT_KEY_DOWN && !e.key.repeat && e.key.key == SDLK_F10) || input_look_button(&e)) next_look();
             else input_sdl_event(&e);
         SDL_LockMutex(G.m);
         if (!G.head) SDL_WaitConditionTimeout(G.cv, G.m, 10);
@@ -741,6 +774,11 @@ void gfx_open(uint32_t *width, uint32_t *height) {
 #endif
         if (dm.w >= 640 && dm.h >= 480) { w = (unsigned)dm.w; h = (unsigned)dm.h; }
     } else { w = 1920; h = 1080; }
+    G.bw = w; G.bh = h;
+    {   /* supersample = 1.5 or 2: the picture is drawn that much larger each way and made smaller to show it */
+        float k = x86_det && !getenv("NFS3_CFG_supersample") ? 1.0f : (float)atof(rt_cfg_str("supersample", "1"));
+        if (k > 1.0f) { k = SDL_min(k, 4.0f); w = (unsigned)((float)w * k + 0.5f) & ~1u; h = (unsigned)((float)h * k + 0.5f) & ~1u; rt_log("gfx: supersampling %gx: %ux%u for %ux%u", (double)k, w, h, G.bw, G.bh); }
+    }
     G.W = w; G.H = h;
     input_sdl_init();
     G.m = SDL_CreateMutex();
@@ -774,6 +812,7 @@ void gfx_vertex_touch(GfxVertex *v, uint32_t n) { (void)v; (void)n; }
 void gfx_draw(const GfxState *s, int prim, const GfxVertex *v, uint32_t n) {
     Cmd *c = cmd(C_DRAW);
     c->st = *s;
+    c->u = rt_race_display != 0;
     c->i[0] = prim; c->i[1] = (int)n;
     c->data = malloc(n * sizeof *v);
     memcpy(c->data, v, n * sizeof *v);

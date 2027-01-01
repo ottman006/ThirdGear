@@ -123,7 +123,7 @@ add_test(NAME x87_round COMMAND x87_round_test)
 
 # ThirdGear's launcher (launcher-linux): a program of its own beside nfs3, which it sets up and starts
 if(NFS3_GAMELIB AND UNIX AND NOT APPLE)
-  set(TG_VERSION "1.6" CACHE STRING "ThirdGear's version, as the launcher shows it")
+  set(TG_VERSION "1.7" CACHE STRING "ThirdGear's version, as the launcher shows it")
   set_source_files_properties(src/platform/pc/main_pc.c launcher-linux/launcher.c PROPERTIES COMPILE_DEFINITIONS "TG_VERSION=\"${TG_VERSION}\"")
   add_executable(thirdgear launcher-linux/launcher.c launcher-linux/ui.c launcher-linux/setup.c launcher-linux/music.c launcher-linux/update.c launcher-linux/fetch.c launcher-linux/meet.c)
   target_include_directories(thirdgear PRIVATE launcher-linux)

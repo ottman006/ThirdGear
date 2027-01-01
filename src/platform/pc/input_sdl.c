@@ -123,7 +123,7 @@ static void paddles_read(void) {
     static const char *const def[4] = {"shift_up", "shift_down", "lights", "horn"};
     static const struct { const char *n; int8_t b; } act[] = {
         {"shift_up", PAD_TRIANGLE}, {"shift_down", PAD_SQUARE}, {"handbrake", PAD_CROSS}, {"camera", PAD_CIRCLE}, {"horn", PAD_L1},
-        {"reset_car", PAD_R1}, {"look_behind", PAD_SELECT}, {"lights", PAD_UP}, {"spike_strip", PAD_DOWN}, {"none", -1},
+        {"reset_car", PAD_R1}, {"look_behind", PAD_SELECT}, {"lights", PAD_UP}, {"spike_strip", PAD_DOWN}, {"none", -1}, {"color_look", -2},
     };
     int i; size_t k;
     for (i = 0; i < 4; i++) {
@@ -152,6 +152,15 @@ static void pad_log(SDL_Gamepad *p) {
     rt_log("input: controller \"%s\" (%04x:%04x), rumble %s, %d back buttons", SDL_GetGamepadName(p) ? SDL_GetGamepadName(p) : "?",
            SDL_GetJoystickVendor(j), SDL_GetJoystickProduct(j),
            SDL_GetBooleanProperty(SDL_GetGamepadProperties(p), SDL_PROP_GAMEPAD_CAP_RUMBLE_BOOLEAN, false) ? "yes" : "no", back);
+}
+
+/* the next colours (gfx_gl.c): the right stick pressed in, or a back button set to it */
+int input_look_button(const SDL_Event *e) {
+    int i;
+    if (e->type != SDL_EVENT_GAMEPAD_BUTTON_DOWN) return 0;
+    if (e->gbutton.button == SDL_GAMEPAD_BUTTON_RIGHT_STICK) return 1;
+    for (i = 0; i < 4; i++) if (g_paddle[i] == -2 && e->gbutton.button == (Uint8)g_paddle_btn[i]) return 1;
+    return 0;
 }
 
 void input_sdl_init(void) {
