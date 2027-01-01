@@ -1,3 +1,20 @@
+ThirdGear, version 1.5
+
+New
+- "Unlock all" in the launcher. With it on, every car, both pursuit cars and Empire City can be
+  chosen. Your saves keep only what you really won: switch it off and the game is as it was.
+  What you win while it is on counts and is saved.
+
+Tested
+- Racing a bonus car on Empire City, winning a prize with the switch on, and a network race
+  between a PC that has it on and one that does not.
+
+Good to know
+- In one of our menu tests the game closed by itself, once. It did not happen again in more than
+  60 further runs and the cause is not known. If it happens to you, please report it, with the
+  files in Logs.
+
+
 ThirdGear, version 1.4
 
 New

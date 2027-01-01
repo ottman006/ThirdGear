@@ -80,6 +80,9 @@ static uint64_t det_hash(uint32_t lo, uint32_t hi, uint64_t h) {
 void rt_det_frame(void) {
     uint64_t h = 0xcbf29ce484222325ull;
     uint32_t at = 0, i;
+#if defined(NFS3_GAMELIB)
+    { void unlock_frame(void); unlock_frame(); }
+#endif
     autopilot_carlog();                 /* debug aid, off unless switched on (autopilot.h) */
     if (!x86_det) return;
     g_det_frames++;

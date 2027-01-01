@@ -879,7 +879,9 @@ static void scr_home(void) {
     }
     if (button(PX, y + 133, 400, 48, 24, "Graphics and sound", 0)) screen = S_GFX;
     if (button(PX, y + 188, 400, 48, 24, "Controllers", 0)) screen = S_CTRL;
-    if (button(PX, y + 243, 400, 48, 24, "Game folder", 0)) screen = S_FOLDER;
+    if (button(PX, y + 243, 196, 48, 24, "Game folder", 0)) screen = S_FOLDER;
+    { int on = conf_int(&port, "unlock_all", 0) != 0;
+      if (button(PX + 204, y + 243, 196, 48, 20, on ? "Unlock all: On" : "Unlock all: Off", 0)) conf_set(&port, "unlock_all", on ? "0" : "1"); }
     if (button(PX, y + 298, 400, 42, 22, "Quit", 0)) quit = 1;
     footer(note[0] ? note : info[0] ? info : "Game found, Modern Patch v1.6.1", note[0] ? RED : info[0] ? GREEN : WHITE);
     {

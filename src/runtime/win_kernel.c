@@ -377,6 +377,11 @@ API(GetLocalTime) {
 API(GetTimeZoneInformation) { memset(X86_PTR(ARG(0)), 0, 172); RET(1, 0); }
 
 /* ---- files ------------------------------------------------------------------------ */
+#if defined(NFS3_GAMELIB)
+int unlock_is_config(const char *path);
+void unlock_config_read(uint8_t *b, size_t n), unlock_config_write(uint8_t *b, size_t n);
+static FILE *g_config;                   /* config.dat while it is open and everything is unlocked (unlock.c) */
+#endif
 API(CreateFileA) {
     const char *name = gstr(ARG(0));
     uint32_t access = ARG(1), disp = ARG(4);
@@ -401,6 +406,9 @@ API(CreateFileA) {
     rt_waiting = NULL;
     API_TRACE("CreateFileA(%s, access=%x, disp=%u) -> %s", name, access, disp, f ? "ok" : "FAILED");
     if (!f) { rt_last_error(2); RET(7, INVALID); }
+#if defined(NFS3_GAMELIB)
+    if (unlock_is_config(host)) g_config = f;
+#endif
     h = handle_new(H_FILE, f);
     RET(7, h);
 }
@@ -410,6 +418,9 @@ API(ReadFile) {
     size_t got = 0;
     if (!x) { if (pread) ST32(pread, 0); rt_last_error(6); RET(5, 0); }
     if (x->p) { rt_waiting = "reading a file"; got = fread(X86_PTR(buf), 1, n, (FILE *)x->p); rt_waiting = NULL; }
+#if defined(NFS3_GAMELIB)
+    if (x->p && x->p == g_config) unlock_config_read(X86_PTR(buf), got);
+#endif
     if (pread) ST32(pread, (uint32_t)got);
     API_TRACE("ReadFile(%x, %u bytes at %x) -> %u", h, n, buf, (unsigned)got);
     RET(5, 1);
@@ -420,6 +431,14 @@ API(WriteFile) {
     size_t put = n;
     if (h >= 0x10 && h < 0x14) { fwrite(X86_PTR(buf), 1, n, stderr); fflush(stderr); }
     else if (!x) { if (pw) ST32(pw, 0); rt_last_error(6); RET(5, 0); }
+#if defined(NFS3_GAMELIB)
+    else if (x->p && x->p == g_config && n < 65536) {
+        static uint8_t copy[65536];
+        memcpy(copy, X86_PTR(buf), n);
+        unlock_config_write(copy, n);
+        put = fwrite(copy, 1, n, (FILE *)x->p);
+    }
+#endif
     else if (x->p) put = fwrite(X86_PTR(buf), 1, n, (FILE *)x->p);
     if (x) API_TRACE("WriteFile(%x, %u bytes at %x) -> %u", h, n, buf, (unsigned)put);
     if (pw) ST32(pw, (uint32_t)put);
@@ -453,6 +472,9 @@ API(CloseHandle) {
     uint32_t h = ARG(0);
     Handle *x = handle_get(h, 0);
     if (x) {
+#if defined(NFS3_GAMELIB)
+        if (x->p == g_config) g_config = NULL;
+#endif
         if (x->kind == H_FILE && x->p) fclose((FILE *)x->p);
         handle_free(h);
     }

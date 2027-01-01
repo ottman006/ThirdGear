@@ -1,4 +1,4 @@
-ThirdGear 1.4
+ThirdGear 1.5
 A native Linux port for your own copy of Need for Speed III: Hot Pursuit.
 Unofficial. Not affiliated with EA. Free.
 
@@ -18,6 +18,8 @@ FIRST START
 LAUNCHER
   Works with a mouse, the keyboard or a controller.
   M, or the top face button (Y), turns the music off and on. So does the speaker button.
+  "Unlock all" makes every car and Empire City available while it is on. Your saves keep only
+  what you really won.
   "Skip this launcher" (Graphics and sound) goes straight into the game. Press any button or
   key while it starts to get the launcher back.
 

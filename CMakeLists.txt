@@ -52,7 +52,7 @@ if(WIN32)
 endif()
 
 add_library(nfs3_runtime STATIC
-    src/runtime/core.c src/runtime/galloc.c src/runtime/sched.c src/runtime/win_kernel.c src/runtime/win_misc.c src/runtime/win_sock.c src/runtime/menu_patch.c src/platform/net_bsd.c
+    src/runtime/core.c src/runtime/galloc.c src/runtime/sched.c src/runtime/win_kernel.c src/runtime/win_misc.c src/runtime/win_sock.c src/runtime/menu_patch.c src/runtime/unlock.c src/platform/net_bsd.c
     src/online/online.c src/online/tls.c
     src/runtime/win_user.c src/runtime/win_module.c
     src/runtime/dinput.c src/runtime/native.c src/thrash/thrash.c src/thrash/gfxcap.c src/sound/eacsnd.c src/runtime/gamelib.c)
@@ -123,7 +123,7 @@ add_test(NAME x87_round COMMAND x87_round_test)
 
 # ThirdGear's launcher (launcher-linux): a program of its own beside nfs3, which it sets up and starts
 if(NFS3_GAMELIB AND UNIX AND NOT APPLE)
-  set(TG_VERSION "1.4" CACHE STRING "ThirdGear's version, as the launcher shows it")
+  set(TG_VERSION "1.5" CACHE STRING "ThirdGear's version, as the launcher shows it")
   set_source_files_properties(src/platform/pc/main_pc.c launcher-linux/launcher.c PROPERTIES COMPILE_DEFINITIONS "TG_VERSION=\"${TG_VERSION}\"")
   add_executable(thirdgear launcher-linux/launcher.c launcher-linux/ui.c launcher-linux/setup.c launcher-linux/music.c launcher-linux/update.c launcher-linux/fetch.c launcher-linux/meet.c)
   target_include_directories(thirdgear PRIVATE launcher-linux)
