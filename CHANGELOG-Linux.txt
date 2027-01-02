@@ -17,7 +17,9 @@ Changed
   times. If the game slows down, turn it off first.
 
 Good to know
-- The smooth light and the contact shading are new and have not run on a real graphics card yet.
+- The new effects run well on an AMD RX 6800 XT. On an Intel UHD Graphics 630 they slowed races to
+  30 to 40 FPS until Edge smoothing was turned down: on built-in graphics, set Edge smoothing to 2x
+  or Off with Fog and headlights on Smooth.
 - Large texture packs make races take longer to load, and use graphics memory.
 
 
