@@ -671,6 +671,14 @@ static int is_smoke(const GfxState *s, int prim, const GfxVertex *v, uint32_t n)
     return 1;
 }
 
+/* Tyre marks and other faint things on a surface: the light has to find the surface under them. */
+static int is_faint(const GfxState *s, int prim, const GfxVertex *v, uint32_t n) {
+    uint32_t i;
+    if (prim != GFX_TRIS || !s->depth_test || !s->depth_write || !s->blend || s->blend_fn != GFX_BLEND_ALPHA) return 0;
+    for (i = 0; i < n; i++) if (v[i].color >> 24 > 0xB0) return 0;
+    return 1;
+}
+
 static void draw_with(const GfxState *s, int prim, const GfxVertex *v, uint32_t n, Tex *t, int lamp, int beam) {
     const Target *tg = target();
     VkPipeline p;
@@ -761,6 +769,7 @@ static int glow_make(Glow *g, VkDescriptorPool pool, uint32_t w, uint32_t h) {
 }
 
 /* all that the effects need, when the renderer starts */
+static int has_ext(VkPhysicalDevice pd, const char *name);
 static int post_make(void) {
     const VkFormat fmt = VK_FORMAT_R16G16B16A16_SFLOAT;
     VkDescriptorSetLayout dsl[3];
@@ -882,6 +891,8 @@ static void smoke_draw(void) {
     set_scissor();
 }
 
+#include "gfx_rt.h"
+
 /* where the sun is for this scene, 0 to 1 across the surface, and how strong its rays: u->sun */
 static int sun_for(const int *a, PostPush *u) {
     const float w = (float)(a[2] - a[0]), h = (float)(a[3] - a[1]), x = (V.sun[0] - (float)a[0]) / w, y = (V.sun[1] - (float)a[1]) / h;
@@ -897,6 +908,7 @@ static void scene_done(void) {
     const VkView *e = &V.view[V.nview > 0];
     const float fast = SDL_clamp((e->speed - 18.0f) / 55.0f, 0.0f, 1.2f), strong = V.glow > 1 ? 3.0f : 1.4f, part = (float)(a[3] - a[1]) / (float)V.H;
     const int look = V.look, shade = V.shade && V.can_shade && large, wet = V.wet && V.can_shade && large && e->rain, blur = V.blur && large && fast > 0;
+    const int lit = R.can && R.want && large && V.can_shade;
     int glow = V.glow && large && V.lamps, rays, i;
     PostPush u;
     if (!V.light_now) measured();        /* no headlights: all of it is the ground */
@@ -905,10 +917,11 @@ static void scene_done(void) {
     memcpy(u.right, e->right, sizeof u.right); memcpy(u.up, e->up, sizeof u.up); memcpy(u.front, e->front, sizeof u.front);
     rays = V.rays && V.can_shade && large && sun_for(a, &u);
     V.tested = V.lamps = 0; V.sun_seen = 0;
-    if (!(glow || look || shade || wet || rays || blur || V.soft) || a[2] <= a[0] || a[3] <= a[1]) { V.nview += large; smoke_draw(); return; }
+    if (!(lit || glow || look || shade || wet || rays || blur || V.soft) || a[2] <= a[0] || a[3] <= a[1]) { V.nview += large; smoke_draw(); return; }
     for (i = 0; i < V.ndone; i++) if (!memcmp(V.done_at[i], a, sizeof V.done_at[i])) { smoke_draw(); return; }        /* once each */
     V.nview += large;
     if (V.ndone < 8) memcpy(V.done_at[V.ndone++], a, sizeof V.done_at[0]);
+    if (lit) rt_light(&u);
     if (wet) {                           /* first, and then the spray over it */
         PostPush v = u;
         for (i = 0; i < 3; i++) v.sun[i] = V.light[i];           /* wet.frag: the colour of the light */
@@ -1017,7 +1030,7 @@ static void measured(void) {
 void vk_draw(const GfxState *s, int prim, const GfxVertex *v, uint32_t n) {
     Tex *t = s->tex > 0 && s->tex < MAX_TEX && V.tex[s->tex].made ? &V.tex[s->tex] : NULL;
     int lamp = 0;
-    if (V.race && !V.is_small && (V.glow || V.look || V.shade || V.soft || V.wet || V.rays || V.blur)) {
+    if (V.race && !V.is_small && (V.glow || V.look || V.shade || V.soft || V.wet || V.rays || V.blur || R.want)) {
         if (V.tested && !s->depth_test) scene_done();
         if (V.rays) find_sun(s, prim, v, n);
         if (V.glow) { lamp = is_lamp(s, prim, v, n) ? 2 : 1; V.lamps += lamp == 2; }
@@ -1026,16 +1039,18 @@ void vk_draw(const GfxState *s, int prim, const GfxVertex *v, uint32_t n) {
             V.scene[0] = SDL_clamp(V.sx0, 0, (int)V.W); V.scene[1] = SDL_clamp(V.sy0, 0, (int)V.H);
             V.scene[2] = SDL_clamp(V.sx1, 0, (int)V.W); V.scene[3] = SDL_clamp(V.sy1, 0, (int)V.H);
         }
-        if (V.soft || V.wet || V.rays) {
+        if (V.soft || V.wet || V.rays || R.want) {
             measure(s, v, n);
+            if (R.want && R.can && R.now.track && lamp < 2 && is_beam(s, prim, v, n) && (int64_t)(V.scene[2] - V.scene[0]) * (V.scene[3] - V.scene[1]) * 4 > (int64_t)V.W * V.H) { measured(); return; }     /* the lamp's light is worked out instead */
             if (V.soft && lamp < 2 && is_beam(s, prim, v, n)) {
                 measured();
                 draw_with(s, prim, v, n, t, lamp, 1); draw_with(s, prim, v, n, t, lamp, 2);
                 return; }
         }
     }
-    if (V.race && !V.is_small && V.wet && V.can_shade && V.view[0].rain && s->depth_test && (int64_t)(V.scene[2] - V.scene[0]) * (V.scene[3] - V.scene[1]) * 4 > (int64_t)V.W * V.H && is_smoke(s, prim, v, n)) { smoke_keep(s, v, n, lamp); return; }
-    if (V.race && V.shade && is_smoke(s, prim, v, n)) { GfxState a = *s; a.depth_write = 0; draw_with(&a, prim, v, n, t, lamp, 0); return; }
+    /* spray, and with ray tracing what glows: those come after the light, which they are not lit by */
+    if (V.race && !V.is_small && (V.wet && V.view[0].rain || R.want && R.can) && V.can_shade && s->depth_test && (int64_t)(V.scene[2] - V.scene[0]) * (V.scene[3] - V.scene[1]) * 4 > (int64_t)V.W * V.H && (is_smoke(s, prim, v, n) || (R.want && R.can && prim == GFX_TRIS && gfx_light_pass(s)))) { smoke_keep(s, v, n, lamp); return; }
+    if (V.race && (V.shade && is_smoke(s, prim, v, n) || R.want && R.can && is_faint(s, prim, v, n))) { GfxState a = *s; a.depth_write = 0; draw_with(&a, prim, v, n, t, lamp, 0); return; }
     draw_with(s, prim, v, n, t, lamp, 0);
 }
 
@@ -1393,7 +1408,8 @@ static int start(SDL_Window *win, uint32_t less_w, uint32_t less_h, int samples,
     VkDeviceQueueCreateInfo qi = {VK_STRUCTURE_TYPE_DEVICE_QUEUE_CREATE_INFO};
     VkDeviceCreateInfo di = {VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO};
     VkPhysicalDeviceFeatures can, use;
-    const char *ext = VK_KHR_SWAPCHAIN_EXTENSION_NAME;
+    const char *ext[4] = {VK_KHR_SWAPCHAIN_EXTENSION_NAME, VK_KHR_ACCELERATION_STRUCTURE_EXTENSION_NAME, VK_KHR_RAY_QUERY_EXTENSION_NAME, VK_KHR_DEFERRED_HOST_OPERATIONS_EXTENSION_NAME};
+    void *chain = NULL;
     const float one = 1.0f;
     uint32_t v = VK_API_VERSION_1_0, n;
     int i;
@@ -1415,10 +1431,14 @@ static int start(SDL_Window *win, uint32_t less_w, uint32_t less_h, int samples,
     use.samplerAnisotropy = can.samplerAnisotropy;
     V.aniso = !can.samplerAnisotropy || aniso < 1.0f ? 1.0f : SDL_min(aniso, V.prop.limits.maxSamplerAnisotropy);
     qi.queueFamilyIndex = V.family; qi.queueCount = 1; qi.pQueuePriorities = &one;
-    di.queueCreateInfoCount = 1; di.pQueueCreateInfos = &qi; di.enabledExtensionCount = 1; di.ppEnabledExtensionNames = &ext; di.pEnabledFeatures = &use;
+    di.queueCreateInfoCount = 1; di.pQueueCreateInfos = &qi; di.enabledExtensionCount = 1; di.ppEnabledExtensionNames = ext; di.pEnabledFeatures = &use;
+    R.can = R.want && rt_features(V.pd, &chain);
+    if (R.can) { di.enabledExtensionCount = 4; di.pNext = chain; }
+    else if (R.want) rt_log("gfx: this graphics card or its driver cannot trace rays: the game runs without");
     if (!good(vkCreateDevice(V.pd, &di, NULL, &V.dev), "graphics card")) { V.dev = VK_NULL_HANDLE; snprintf(err, errlen, "the graphics card does not start with Vulkan"); return 0; }
 #define X(f) if (!(vk##f = (PFN_vk##f)vkGetDeviceProcAddr(V.dev, "vk" #f))) { snprintf(err, errlen, "vk" #f " is missing"); return 0; }
     DEVICE_FNS(X)
+    if (R.can) { RT_FNS(X) }
 #undef X
     vkGetDeviceQueue(V.dev, V.family, 0, &V.queue);
     {   /* 24 bits of depth, as OpenGL; AMD has only the 32-bit one */
@@ -1477,6 +1497,7 @@ static int start(SDL_Window *win, uint32_t less_w, uint32_t less_h, int samples,
     { const uint32_t w = 0xFFFFFFFFu; tex_put(&V.white, 0, 0, 1, 1, &w); }
     target_first(&V.main);
     if (!post_make()) return 0;
+    if (R.can && !(V.can_shade && rt_make())) { rt_log("gfx: ray tracing could not be set up: the game runs without"); R.can = 0; g_fail = VK_SUCCESS; }
     V.sx1 = (int)V.W; V.sy1 = (int)V.H;
     if (g_fail < 0) return 0;
     n = V.prop.apiVersion;
@@ -1485,6 +1506,9 @@ static int start(SDL_Window *win, uint32_t less_w, uint32_t less_h, int samples,
            V.depth_fmt == VK_FORMAT_D32_SFLOAT ? "32 bit" : "24 bit", has_ext(V.pd, "VK_KHR_ray_query") ? "yes" : "no");
     return 1;
 }
+
+void vk_rt_want(int on) { R.want = on; }
+int vk_rt_on(void) { return R.want && R.can; }
 
 int vk_start(SDL_Window *win, uint32_t *width, uint32_t *height, uint32_t less_w, uint32_t less_h, int *samples, float *aniso, int soft, char *err, size_t errlen) {
     V.win = win; V.W = *width; V.H = *height;

@@ -540,6 +540,7 @@ static void scr_gfx(void) {
     CHOICE(&port, "Road sharpness", "anisotropy", "16", "Keeps the road sharp in the distance.", {"1", "Lowest"}, {"2", "2x"}, {"4", "4x"}, {"8", "8x"}, {"16", "Highest"});
     experimental = 1; CHOICE(&port, "Supersampling", "supersample", "1", "Cleaner fences, wires and trees, but VERY heavy on the graphics card: 1.5x is twice the work, 2x four times. If the game slows down, turn this off first.", {"1", "Off"}, {"1.5", "1.5x"}, {"2", "2x"});
     if (!strcasecmp(conf_get(&port, "renderer", "opengl"), "vulkan")) {
+        experimental = 1; CHOICE(&port, "Ray tracing", "ray_tracing", "off", "Real shadows from the sun and headlights, and police lights that light up the road. Needs a card with ray tracing, such as RX 6000 or RTX 2000 and newer. Very heavy.", {"off", "Off"}, {"on", "On"});
         experimental = 1; CHOICE(&port, "Glow", "glow", "off", "Headlights, tail lights, police lights, street lamps and the sun glow.", {"off", "Off"}, {"soft", "Soft"}, {"strong", "Strong"});
         experimental = 1; CHOICE(&port, "Colors", "colors", "original", "While you drive, F10 or pressing the right stick in goes to the next one.", {"original", "Original"}, {"vivid", "Vivid"}, {"sunset", "Warm sunset"});
         experimental = 1; CHOICE(&port, "Contact shading", "contact_shading", "off", "Darkens where cars meet the road and trees the ground, so that they do not seem to float.", {"off", "Off"}, {"soft", "Soft"}, {"strong", "Strong"});
@@ -548,6 +549,7 @@ static void scr_gfx(void) {
         experimental = 1; CHOICE(&port, "Sun rays", "sun_rays", "off", "By day, rays of light fall past trees and hills when you drive toward the sun.", {"off", "Off"}, {"soft", "Soft"}, {"strong", "Strong"});
         experimental = 1; CHOICE(&port, "Speed blur", "speed_blur", "off", "The edges of the picture streak past the faster you go. Your car and the road ahead stay sharp.", {"off", "Off"}, {"soft", "Soft"}, {"strong", "Strong"});
     } else {
+        experimental = 1; row("Ray tracing", "Needs Vulkan", "Set Graphics engine to Vulkan to use this.", 0);
         experimental = 1; row("Glow", "Needs Vulkan", "Set Graphics engine to Vulkan to use this.", 0);
         experimental = 1; row("Colors", "Needs Vulkan", "Set Graphics engine to Vulkan to use this.", 0);
         experimental = 1; row("Contact shading", "Needs Vulkan", "Set Graphics engine to Vulkan to use this.", 0);

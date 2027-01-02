@@ -78,7 +78,7 @@ add_custom_target(nfs3_build_id ALL
 set_source_files_properties(${NFS3_BUILD_ID_C} PROPERTIES GENERATED TRUE)
 
 # PC reference build
-add_executable(nfs3 ${NFS3_BUILD_ID_C} src/platform/pc/main_pc.c src/platform/pc/plat_pc.c src/platform/pc/gfx_gl.c src/platform/pc/gfx_vk.c src/platform/pc/texpack.c src/platform/pc/input_sdl.c src/platform/pc/audio_sdl.c
+add_executable(nfs3 ${NFS3_BUILD_ID_C} src/platform/pc/main_pc.c src/platform/pc/plat_pc.c src/platform/pc/gfx_gl.c src/platform/pc/gfx_vk.c src/platform/pc/rtscene.c src/platform/pc/texpack.c src/platform/pc/input_sdl.c src/platform/pc/audio_sdl.c
     src/platform/keyq.c
     src/runtime/autopilot.c)
 target_link_libraries(nfs3 PRIVATE nfs3_runtime nfs3_lifted nfs3_runtime SDL3 epoxy m pthread)
@@ -124,7 +124,7 @@ add_test(NAME x87_round COMMAND x87_round_test)
 
 # ThirdGear's launcher (launcher-linux): a program of its own beside nfs3, which it sets up and starts
 if(NFS3_GAMELIB AND UNIX AND NOT APPLE)
-  set(TG_VERSION "1.9" CACHE STRING "ThirdGear's version, as the launcher shows it")
+  set(TG_VERSION "2.0" CACHE STRING "ThirdGear's version, as the launcher shows it")
   set_source_files_properties(src/platform/pc/main_pc.c launcher-linux/launcher.c PROPERTIES COMPILE_DEFINITIONS "TG_VERSION=\"${TG_VERSION}\"")
   add_executable(thirdgear launcher-linux/launcher.c launcher-linux/ui.c launcher-linux/setup.c launcher-linux/music.c launcher-linux/update.c launcher-linux/fetch.c launcher-linux/meet.c)
   target_include_directories(thirdgear PRIVATE launcher-linux)

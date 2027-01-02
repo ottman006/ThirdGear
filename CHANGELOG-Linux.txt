@@ -1,3 +1,26 @@
+ThirdGear, version 2.0
+
+New, off until you choose it (launcher, Graphics and sound). Needs the Vulkan engine.
+- Ray tracing, a first version. The whole track and the cars are there in three dimensions, and light
+  is followed through them:
+  - By day, cars, trees, fences, poles and buildings throw real shadows from the sun.
+  - At night, every car's headlights light up what is in front of them, and whatever is in the way
+    throws a shadow.
+  - Police cars with their siren on throw red and blue light on the road, banks, trees and cars.
+  It needs a graphics card with ray tracing: AMD RX 6000, NVIDIA RTX 2000, Intel Arc or newer. On
+  others the game runs without it.
+
+Fixed
+- Contact shading and wet roads measured wrongly in split screen.
+
+Good to know
+- Ray tracing is heavy. If the game slows down, try it with Supersampling off and Edge smoothing at
+  2x first.
+- With ray tracing at night, headlights are worked out anew and look different from Fog and
+  headlights, Smooth. The mirror shows them as the game draws them.
+- Signs that were knocked over, and things that move by themselves, do not throw shadows yet.
+
+
 ThirdGear, version 1.9
 
 New, all off until you choose them (launcher, Graphics and sound). All need the Vulkan engine.
