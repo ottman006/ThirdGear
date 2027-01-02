@@ -9,15 +9,21 @@ layout(constant_id = 3) const int ATEST = 0;
 layout(constant_id = 4) const int AFUNC = 7;
 layout(constant_id = 5) const int FOG = 0;              /* 1 as the corners say, 2 worked out here */
 layout(constant_id = 6) const int BEAM = 0;             /* a headlight's light on a surface: 1 times the surface, 2 added but weaker */
+/* A light on a surface. Its corners' w are the lamp's and differ a lot, so at an edge that covers only a part of a dot
+ * (edge smoothing), what is worked out for the dot's middle, outside of the surface, can be far too bright: dots of
+ * light along edges. So lights take it from the covered part (centroid). */
+layout(constant_id = 7) const int LIGHT = 0;
 layout(set = 0, binding = 0) uniform sampler2D u_tex;
 layout(location = 0) in vec4 v_col;
 layout(location = 1) in vec4 v_spec;
 layout(location = 2) in vec2 v_uv;
+layout(location = 3) centroid in vec4 v_col_in;
+layout(location = 4) centroid in vec2 v_uv_in;
 layout(location = 0) out vec4 o;
 void main() {
-    vec4 c = v_col;
+    vec4 c = LIGHT == 1 ? v_col_in : v_col;
     if (TEXTURED == 1) {
-        vec4 t = texture(u_tex, v_uv);
+        vec4 t = texture(u_tex, LIGHT == 1 ? v_uv_in : v_uv);
         if (TEXOP == 0) c = t * c;
         else if (TEXOP == 1) c = t;
         else if (TEXOP == 2) c = vec4(t.rgb + c.rgb, t.a * c.a);

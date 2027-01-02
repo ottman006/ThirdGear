@@ -598,15 +598,15 @@ void vk_tex_free(int id) { tex_drop(&V.tex[id]); V.tex[id].live = 0; }
 
 /* ---- drawing ------------------------------------------------------------------------ */
 static VkPipeline pipe_get(const GfxState *s, int prim, int textured, int lamp, int fog, int beam) {     /* lamp: 0 alpha as it comes, 1 nothing glows here, 2 a light; fog, beam: as game.frag */
-    const int ms = target()->main, light = gfx_light_pass(s) && prim == GFX_TRIS, slope = light && s->depth_write != LIGHT_AWAY, write = s->depth_test && s->depth_write && !gfx_light_pass(s);
+    const int ms = target()->main, light = gfx_light_pass(s) && prim == GFX_TRIS, slope = light && s->depth_write != LIGHT_PLACED, write = s->depth_test && s->depth_write && !gfx_light_pass(s);
     const int texop = textured ? (s->texop > 4 ? 4 : s->texop) : 0, func = s->depth_test ? s->depth_func & 7 : 7, afunc = s->alpha_test ? (s->alpha_func > 7 ? 7 : s->alpha_func) : 7;
     const uint32_t key = (uint32_t)(ms | prim << 1 | (s->blend ? 1 + (s->blend_fn & 3) : 0) << 3 | (s->depth_test != 0) << 6 | func << 7 | write << 10 | slope << 11 |
-                                    textured << 12 | texop << 13 | (s->specular == 1) << 16 | (s->alpha_test == 1) << 17 | afunc << 18 | fog << 21 | lamp << 23 | beam << 25);
+                                    textured << 12 | texop << 13 | (s->specular == 1) << 16 | (s->alpha_test == 1) << 17 | afunc << 18 | fog << 21 | lamp << 23 | beam << 25 | light << 27);
     static const VkBlendFactor SRC[4] = {VK_BLEND_FACTOR_SRC_ALPHA, VK_BLEND_FACTOR_SRC_ALPHA, VK_BLEND_FACTOR_ZERO, VK_BLEND_FACTOR_DST_COLOR};
     static const VkBlendFactor DST[4] = {VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA, VK_BLEND_FACTOR_ONE, VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA, VK_BLEND_FACTOR_ZERO};
-    const int32_t spec[7] = {textured, texop, s->specular == 1, s->alpha_test == 1, afunc, fog, beam};
-    VkSpecializationMapEntry me[7];
-    VkSpecializationInfo sp = {7, me, sizeof spec, spec};
+    const int32_t spec[8] = {textured, texop, s->specular == 1, s->alpha_test == 1, afunc, fog, beam, light};
+    VkSpecializationMapEntry me[8];
+    VkSpecializationInfo sp = {8, me, sizeof spec, spec};
     VkPipelineShaderStageCreateInfo st[2];
     VkVertexInputBindingDescription vb = {0, sizeof(GfxVertex), VK_VERTEX_INPUT_RATE_VERTEX};
     const VkVertexInputAttributeDescription va[4] = {
@@ -630,7 +630,7 @@ static VkPipeline pipe_get(const GfxState *s, int prim, int textured, int lamp, 
     memmove(V.pipes + lo + 1, V.pipes + lo, (size_t)(V.npipes - lo) * sizeof *V.pipes);
     V.npipes++; V.pipes[lo].key = key; V.pipes[lo].p = VK_NULL_HANDLE;
 
-    for (i = 0; i < 7; i++) { me[i].constantID = (uint32_t)i; me[i].offset = (uint32_t)i * 4; me[i].size = 4; }
+    for (i = 0; i < 8; i++) { me[i].constantID = (uint32_t)i; me[i].offset = (uint32_t)i * 4; me[i].size = 4; }
     memset(st, 0, sizeof st); memset(&ba, 0, sizeof ba);
     st[0].sType = st[1].sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO;
     st[0].stage = VK_SHADER_STAGE_VERTEX_BIT; st[0].module = V.vs; st[0].pName = "main";
@@ -688,7 +688,7 @@ static void draw_with(const GfxState *s, int prim, const GfxVertex *v, uint32_t 
     if (set != V.cur_set) { vkCmdBindDescriptorSets(V.f->cb, VK_PIPELINE_BIND_POINT_GRAPHICS, V.pl, 0, 1, &set, 0, NULL); V.cur_set = set; }
     if (buf != V.cur_buf) { vkCmdBindVertexBuffers(V.f->cb, 0, 1, &buf, &zero); V.cur_buf = buf; }
     u.sx = 2.0f / (float)tg->w; u.sy = 2.0f / (float)tg->h;
-    u.zoff = gfx_light_pass(s) && prim == GFX_TRIS ? (float)(s->depth_write == LIGHT_AWAY ? LIGHT_AWAY_OFFSET : GFX_LIGHT_DEPTH_OFFSET) / 16777216.0f : 0.0f;
+    u.zoff = gfx_light_pass(s) && prim == GFX_TRIS ? (float)(s->depth_write == LIGHT_PLACED ? LIGHT_PLACED_OFFSET : GFX_LIGHT_DEPTH_OFFSET) / 16777216.0f : 0.0f;
     u.aref = (float)s->alpha_ref;
     u.fog[0] = ((s->fog_color >> 16) & 255) / 255.0f; u.fog[1] = ((s->fog_color >> 8) & 255) / 255.0f; u.fog[2] = (s->fog_color & 255) / 255.0f; u.fog[3] = beam == 2 ? 0.38f : V.fog;
     if (beam == 1) {                     /* the darker the night, the more a lamp is over it; and white light is white on a road that the night tints */

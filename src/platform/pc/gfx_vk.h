@@ -47,9 +47,9 @@ static inline int is_beam(const GfxState *s, int prim, const GfxVertex *v, uint3
     return off * 2 > n;
 }
 
-/* depth_write of a light pass, which never writes depth: the light falls on what faces away from the viewer
- * (gfx_draw), and is drawn this many steps nearer and not more for a slope. */
-#define LIGHT_AWAY 2
-#define LIGHT_AWAY_OFFSET 24
+/* depth_write of a light pass, which never writes depth: gfx_draw has put its corners nearer, and it is drawn only
+ * these steps nearer still, and not more for a slope. */
+#define LIGHT_PLACED 2
+#define LIGHT_PLACED_OFFSET 24
 
 #endif

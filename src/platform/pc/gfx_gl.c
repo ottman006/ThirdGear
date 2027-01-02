@@ -76,7 +76,7 @@ static struct {
     uint32_t TW, TH;
     GLuint sfbo, scolor, sdepth;
     int small, dx, dy, dw, dh;
-    GLint u_scale, u_textured, u_texop, u_fog, u_fogcol, u_spec, u_atest, u_aref, u_afunc;
+    GLint u_scale, u_textured, u_texop, u_fog, u_fogcol, u_spec, u_atest, u_aref, u_afunc, u_light;
     GLuint tex[MAX_TEX];
     uint8_t tex_linear[MAX_TEX], tex_addr[MAX_TEX], tex_mip[MAX_TEX], tex_levels[MAX_TEX], tex_auto[MAX_TEX];
     int sx0, sy0, sx1, sy1;
@@ -111,23 +111,24 @@ static const char *VS =
     "#version 120\n"
     "attribute vec4 a_pos; attribute vec4 a_col; attribute vec4 a_spec; attribute vec2 a_uv;\n"
     "uniform vec2 u_scale;\n"
-    "varying vec4 v_col; varying vec4 v_spec; varying vec2 v_uv;\n"
+    "varying vec4 v_col; varying vec4 v_spec; varying vec2 v_uv; centroid varying vec4 v_col_in; centroid varying vec2 v_uv_in;\n"
     "void main() {\n"
     "  float w = a_pos.w > 0.0 ? 1.0 / a_pos.w : 1.0;\n"
     "  vec2 ndc = vec2(a_pos.x * u_scale.x - 1.0, 1.0 - a_pos.y * u_scale.y);\n"
     "  gl_Position = vec4(ndc * w, (a_pos.z * 2.0 - 1.0) * w, w);\n"
-    "  v_col = a_col.zyxw; v_spec = a_spec.zyxw; v_uv = a_uv;\n"
+    "  v_col = a_col.zyxw; v_spec = a_spec.zyxw; v_uv = a_uv; v_col_in = v_col; v_uv_in = a_uv;\n"
     "}\n";
 
 static const char *FS =
     "#version 120\n"
     "uniform sampler2D u_tex; uniform int u_textured, u_texop, u_fog, u_spec, u_atest, u_afunc;\n"
     "uniform vec3 u_fogcol; uniform float u_aref;\n"
-    "varying vec4 v_col; varying vec4 v_spec; varying vec2 v_uv;\n"
+    "varying vec4 v_col; varying vec4 v_spec; varying vec2 v_uv; centroid varying vec4 v_col_in; centroid varying vec2 v_uv_in;\n"
+    "uniform int u_light;\n"      /* why: shaders/game.frag */
     "void main() {\n"
-    "  vec4 c = v_col;\n"
+    "  vec4 c = u_light == 1 ? v_col_in : v_col;\n"
     "  if (u_textured == 1) {\n"
-    "    vec4 t = texture2D(u_tex, v_uv);\n"
+    "    vec4 t = texture2D(u_tex, u_light == 1 ? v_uv_in : v_uv);\n"
     "    if (u_texop == 0) c = t * c;\n"
     "    else if (u_texop == 1) c = t;\n"
     "    else if (u_texop == 2) c = vec4(t.rgb + c.rgb, t.a * c.a);\n"
@@ -230,7 +231,7 @@ static void gl_setup(void) {
     G.u_texop = glGetUniformLocation(G.prog, "u_texop");
     G.u_fog = glGetUniformLocation(G.prog, "u_fog");
     G.u_fogcol = glGetUniformLocation(G.prog, "u_fogcol");
-    G.u_spec = glGetUniformLocation(G.prog, "u_spec");
+    G.u_spec = glGetUniformLocation(G.prog, "u_spec"); G.u_light = glGetUniformLocation(G.prog, "u_light");
     G.u_atest = glGetUniformLocation(G.prog, "u_atest");
     G.u_aref = glGetUniformLocation(G.prog, "u_aref");
     G.u_afunc = glGetUniformLocation(G.prog, "u_afunc");
@@ -314,12 +315,13 @@ static void draw(const Cmd *c) {
     } else glDisable(GL_BLEND);
     if (s->depth_test) { glEnable(GL_DEPTH_TEST); glDepthFunc(CMP[s->depth_func & 7]); glDepthMask(s->depth_write && !gfx_light_pass(s) ? GL_TRUE : GL_FALSE); }
     else glDisable(GL_DEPTH_TEST);
-    if (gfx_light_pass(s)) { glEnable(GL_POLYGON_OFFSET_FILL); if (s->depth_write == LIGHT_AWAY) glPolygonOffset(0, -(float)LIGHT_AWAY_OFFSET); else glPolygonOffset(-(float)GFX_LIGHT_DEPTH_SLOPE, -(float)GFX_LIGHT_DEPTH_OFFSET); }   /* gfx.h */
+    if (gfx_light_pass(s)) { glEnable(GL_POLYGON_OFFSET_FILL); if (s->depth_write == LIGHT_PLACED) glPolygonOffset(0, -(float)LIGHT_PLACED_OFFSET); else glPolygonOffset(-(float)GFX_LIGHT_DEPTH_SLOPE, -(float)GFX_LIGHT_DEPTH_OFFSET); }   /* gfx.h */
     else glDisable(GL_POLYGON_OFFSET_FILL);
     glUniform1i(G.u_textured, textured);
     if (textured) { glBindTexture(GL_TEXTURE_2D, G.tex[s->tex]); tex_params(s->tex, s); }
     glUniform1i(G.u_texop, s->texop);
     glUniform1i(G.u_spec, s->specular);
+    glUniform1i(G.u_light, gfx_light_pass(s));
     glUniform1i(G.u_atest, s->alpha_test);
     glUniform1i(G.u_afunc, s->alpha_func);
     glUniform1f(G.u_aref, (float)s->alpha_ref);
@@ -355,7 +357,7 @@ static void band_quad(GLuint tex, uint32_t y0, uint32_t y1) {
     glDisable(GL_DEPTH_TEST);
     glUniform1i(G.u_textured, 1);
     glUniform1i(G.u_texop, GFX_TEX_DECAL);
-    glUniform1i(G.u_spec, 0); glUniform1i(G.u_atest, 0); glUniform1i(G.u_fog, 0);
+    glUniform1i(G.u_spec, 0); glUniform1i(G.u_light, 0); glUniform1i(G.u_atest, 0); glUniform1i(G.u_fog, 0);
     glVertexAttribPointer(0, 4, GL_FLOAT, GL_FALSE, sizeof(GfxVertex), &q->x);
     glVertexAttribPointer(1, 4, GL_UNSIGNED_BYTE, GL_TRUE, sizeof(GfxVertex), &q->color);
     glVertexAttribPointer(2, 4, GL_UNSIGNED_BYTE, GL_TRUE, sizeof(GfxVertex), &q->spec);
@@ -891,31 +893,39 @@ static void draw_cmd(const GfxState *s, int prim, const GfxVertex *v, uint32_t n
     push(c);
 }
 
-/* Lights are drawn a little nearer than what they fall on (gfx.h). A headlight also falls on the far side of ridges,
- * banks and the road's edges, which is hidden, and there that let it show past the edge: as a line of light. So what
- * faces away is drawn apart, hardly nearer. Which way round that is, most of the lights say: it is the other one in
- * the mirror and on mirrored tracks. */
+/* Lights are drawn a little nearer than what they fall on, and more so the steeper it recedes (gfx.h). At the edge of
+ * a ridge, a bank or a roof that let light show that falls on what is hidden behind it: as a line of light. So a
+ * headlight's light is put nearer here, by each corner's own distance, and never by more than NEARER metres for the
+ * slope; and what faces away, which is the hidden side, is not put nearer. Which way round that is, most of the
+ * lights say: it is the other one in the mirror and on mirrored tracks. */
+#define NEARER 0.03f
+#define NEARER_STEPS 64                  /* in all, and at least: the two depths differ by up to about 40 */
 void gfx_draw(const GfxState *s, int prim, const GfxVertex *v, uint32_t n) {
-    static GfxVertex part[2][3072];
+    static GfxVertex lit[3072];
     static float way[2];
     if (rt_race_display && n <= 3072 && is_beam(s, prim, v, n)) {
+        const float steps = (float)(NEARER_STEPS - LIGHT_PLACED_OFFSET) / 16777216.0f;
         float *w = &way[g_large];
-        uint32_t i, k[2] = {0, 0};
+        GfxState t = *s;
+        uint32_t i, k;
+        memcpy(lit, v, n * sizeof *v);
         for (i = 0; i + 2 < n; i += 3) {
-            const float a = (v[i + 1].x - v[i].x) * (v[i + 2].y - v[i].y) - (v[i + 2].x - v[i].x) * (v[i + 1].y - v[i].y);
-            const int flat = v[i].rhw == v[i + 1].rhw && v[i].rhw == v[i + 2].rhw;       /* a lamp's own glow */
-            int away;
+            GfxVertex *q = lit + i;
+            const float x1 = q[1].x - q[0].x, y1 = q[1].y - q[0].y, z1 = q[1].z - q[0].z, x2 = q[2].x - q[0].x, y2 = q[2].y - q[0].y, z2 = q[2].z - q[0].z;
+            const float a = x1 * y2 - x2 * y1;
+            const int flat = q[0].rhw == q[1].rhw && q[0].rhw == q[2].rhw;       /* a lamp's own glow */
+            float slope;
             if (!flat) *w = SDL_clamp(*w + (a > 0 ? 1.0f : -1.0f), -3000.0f, 3000.0f);
-            away = !flat && a * *w < 0 && SDL_fabsf(*w) > 200.0f;
-            memcpy(part[away] + k[away], v + i, 3 * sizeof *v); k[away] += 3;
+            if (!flat && a * *w < 0 && SDL_fabsf(*w) > 200.0f) continue;
+            slope = SDL_fabsf(a) > 0.001f ? (float)GFX_LIGHT_DEPTH_SLOPE * SDL_max(SDL_fabsf(z1 * y2 - z2 * y1), SDL_fabsf(z2 * x1 - z1 * x2)) / SDL_fabsf(a) : 1.0f;
+            for (k = 0; k < 3; k++) {
+                const float far = 1.0f - q[k].z;         /* 0.8 / metres, so a metre is far * far / 0.8 */
+                q[k].z = SDL_max(q[k].z - SDL_min(slope, NEARER * far * far / 0.8f) - steps, 0.0f);
+            }
         }
-        if (k[1]) {
-            GfxState t = *s;
-            t.depth_write = LIGHT_AWAY;
-            if (k[0]) draw_cmd(s, prim, part[0], k[0]);
-            draw_cmd(&t, prim, part[1], k[1]);
-            return;
-        }
+        t.depth_write = LIGHT_PLACED;
+        draw_cmd(&t, prim, lit, n);
+        return;
     }
     draw_cmd(s, prim, v, n);
 }

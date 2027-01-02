@@ -9,8 +9,9 @@ New, all off until you choose them (launcher, Graphics and sound). All need the 
   ahead stay sharp. Soft or strong.
 
 Fixed
-- At night, thin lines of light no longer show along ridges, banks and road edges in the distance,
-  from headlights that fall on their hidden side. Both engines.
+- At night, thin lines of light no longer show along ridges, banks, roofs and road edges in the
+  distance, from headlights that fall on what is hidden behind them. Both engines.
+- With Edge smoothing on, headlights no longer leave very bright dots along edges. Both engines.
 
 Changed
 - Fog and headlights says what to do on built-in graphics: set Edge smoothing to 2x or Off with it.
