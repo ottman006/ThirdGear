@@ -1,6 +1,6 @@
 #version 450
 /* Contact shading: how much of its surroundings each place is hemmed in by, from the depth buffer, at half size.
- * r: what light is left, g: how far. The game's projection: depth = 1 - 0.8 / w, and about 0.63 of the view's
+ * r: what light is left, g: how far. The game's projection: depth = 1 - 0.8 / w, and about 0.65 of the view's
  * height for one unit at a distance of one. */
 #ifdef MS
 #define DEPTH sampler2DMS
@@ -13,7 +13,7 @@ layout(push_constant) uniform P { vec2 texel; float amount; float look; vec4 are
 layout(set = 0, binding = 0) uniform DEPTH u_depth;
 layout(location = 0) in vec2 v_uv;
 layout(location = 0) out vec4 o;
-const float F = 0.63, R = 1.1, FAR = 70.0;
+const float F = 0.65, R = 1.1, FAR = 70.0;
 float far(ivec2 q) { return 0.8 / max(1.0 - texelFetch(u_depth, q, 0).r, 0.0008); }
 ivec2 dot_at(vec2 uv) { ivec2 s = SIZE; return clamp(ivec2(clamp(uv, p.area.xy, p.area.zw - 0.001) * vec2(s)), ivec2(0), s - 1); }
 vec2 mid, unit;

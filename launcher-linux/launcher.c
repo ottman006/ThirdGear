@@ -527,7 +527,7 @@ static void scr_packs(void) {
 static void scr_gfx(void) {
     page_begin("Graphics and sound");
     choice(&port, "Resolution", "resolution", "auto", res, nres, "How sharp races are. A lower one runs faster on weak graphics.");
-    CHOICE(&port, "Graphics engine", "renderer", "opengl", "Vulkan is new, and has the glow, colors, shading and lighting below. Without those the two look the same. Where it does not start, OpenGL takes over.", {"opengl", "OpenGL"}, {"vulkan", "Vulkan (new)"});
+    CHOICE(&port, "Graphics engine", "renderer", "opengl", "Vulkan is new, and has the effects below, from glow to speed blur. Without those the two look the same. Where it does not start, OpenGL takes over.", {"opengl", "OpenGL"}, {"vulkan", "Vulkan (new)"});
     CHOICE(&port, "Full screen", "fullscreen", "0", "Start in full screen. Alt+Enter switches while you play.", ONOFF);
     CHOICE(&port, "Picture shape", "aspect", "16:9", "Widescreen shows more to the sides. 4:3 is the original picture.", {"16:9", "Widescreen"}, {"4:3", "Original 4:3"});
     CHOICE(&port, "Edge smoothing", "antialias", "4", "Smooths jagged edges. Turn it down if races are not smooth.", {"0", "Off"}, {"2", "2x"}, {"4", "4x"}, {"8", "8x"});
@@ -537,12 +537,18 @@ static void scr_gfx(void) {
         CHOICE(&port, "Glow", "glow", "off", "Headlights, tail lights, police lights, street lamps and the sun glow.", {"off", "Off"}, {"soft", "Soft"}, {"strong", "Strong"});
         CHOICE(&port, "Colors", "colors", "original", "While you drive, F10 or pressing the right stick in goes to the next one.", {"original", "Original"}, {"vivid", "Vivid"}, {"sunset", "Warm sunset"});
         CHOICE(&port, "Contact shading", "contact_shading", "off", "Darkens where cars meet the road and trees the ground, so that they do not seem to float.", {"off", "Off"}, {"soft", "Soft"}, {"strong", "Strong"});
-        CHOICE(&port, "Fog and headlights", "lighting", "original", "Smooth: fog fades evenly, and headlights light up the road itself. Best at night.", {"original", "Original"}, {"smooth", "Smooth"});
+        CHOICE(&port, "Fog and headlights", "lighting", "original", "Smooth: fog fades evenly, and headlights light up the road itself. On built-in graphics, set Edge smoothing to 2x or Off with this.", {"original", "Original"}, {"smooth", "Smooth"});
+        CHOICE(&port, "Wet roads", "wet_roads", "off", "When it rains, roads turn dark and mirror cars, trees and the sky. Turn on weather in the game's race options. Heavy on built-in graphics.", {"off", "Off"}, {"soft", "Soft"}, {"strong", "Strong"});
+        CHOICE(&port, "Sun rays", "sun_rays", "off", "By day, rays of light fall past trees and hills when you drive toward the sun.", {"off", "Off"}, {"soft", "Soft"}, {"strong", "Strong"});
+        CHOICE(&port, "Speed blur", "speed_blur", "off", "The edges of the picture streak past the faster you go. Your car and the road ahead stay sharp.", {"off", "Off"}, {"soft", "Soft"}, {"strong", "Strong"});
     } else {
         row("Glow", "Needs Vulkan", "Set Graphics engine to Vulkan to use this.", 0);
         row("Colors", "Needs Vulkan", "Set Graphics engine to Vulkan to use this.", 0);
         row("Contact shading", "Needs Vulkan", "Set Graphics engine to Vulkan to use this.", 0);
         row("Fog and headlights", "Needs Vulkan", "Set Graphics engine to Vulkan to use this.", 0);
+        row("Wet roads", "Needs Vulkan", "Set Graphics engine to Vulkan to use this.", 0);
+        row("Sun rays", "Needs Vulkan", "Set Graphics engine to Vulkan to use this.", 0);
+        row("Speed blur", "Needs Vulkan", "Set Graphics engine to Vulkan to use this.", 0);
     }
     if (row("Texture packs", pack_now(), "Sharper pictures for roads, cars and scenery, made by players.", 0)) { packs_list(); screen = S_PACKS; return; }
     CHOICE(&port, "Smooth distance", "mipmaps", "1", "On stops far scenery from shimmering. Off is the original look.", ONOFF);

@@ -23,6 +23,9 @@
  * headlight's light multiplies the surface it falls on, which keeps the road's texture in it, where the game adds
  * grey. Such light is known by its corners: they have the lamp's rhw, which does not go with their depth (is_beam).
  *
+ * Wet ground (wet.frag), sun rays (rays.frag) and speed blur (look.frag) are done in scene_done too. They need to
+ * know what the game knows: where the viewer is and looks, how fast the car is, and whether it rains (vk_view).
+ *
  * For tests: NFS3_VK_CPU=1 allows a processor-drawn Vulkan, NFS3_VK_D32=1 takes the depth format AMD cards have. */
 #define VK_NO_PROTOTYPES
 #include <SDL3/SDL.h>
@@ -146,14 +149,19 @@ static struct {
     int glow, look, race, shade, soft;   /* what is wanted (vk_effects) */
     VkFormat fmt;                        /* main's and picture's */
     float fog;                           /* how dense it is where a draw has it worked out here, else 0 */
-    double ground[3]; uint32_t ground_n;
+    double ground[3]; uint32_t ground_n; int light_now;
     double light_sum[3]; uint32_t light_n; float light[3];     /* how bright the scene's corners are, in each colour: this frame's so far, and lately */
     int tested, lamps;                   /* in the scene being drawn: draws with a depth test, and of lights */
     int scene[4], done_at[8][4], ndone;  /* where it is drawn; those finished in this frame */
     VkRenderPass glow_pass[2];           /* [1]: added to what is there */
     VkPipelineLayout post_pl;
     VkShaderModule post_vs, glow_fs, look_fs, shade_fs, smooth_fs;
-    VkPipeline glow_pipe[5], look_pipe[3][2][2];        /* glow_pipe[3], [4]: the shading and its smoothing */
+    VkShaderModule wet_fs, smear_fs, rays_fs;
+    VkPipeline glow_pipe[9], wet_pipe, look_pipe[3][2][2];     /* glow_pipe: 3, 4 the shading and its smoothing, 5, 6 wet ground and its, 7, 8 sun rays, 8 added */
+    Glow wt[2];
+    int wet, rays, blur;                 /* wanted */
+    VkView view[2]; int nview;           /* of this frame; nview: large scenes finished in it */
+    float sun[2]; int sun_seen;          /* where it is drawn, in the surface's pixels */
     int can_shade;
     VkDescriptorSet picture_set, depth_set;
     Glow sh[2];
@@ -698,7 +706,7 @@ static void draw_with(const GfxState *s, int prim, const GfxVertex *v, uint32_t 
 static void main_to_picture(void);
 
 /* ---- effects ------------------------------------------------------------------------ */
-typedef struct PostPush { float tx, ty, amount, look, area[4]; } PostPush;
+typedef struct PostPush { float tx, ty, amount, look, area[4], sun[4], right[4], up[4], front[4]; } PostPush;
 
 static int post_pipe(VkPipeline *p, VkShaderModule fs, int a, int b, int c, VkRenderPass pass, VkSampleCountFlagBits samples, int add, int depth) {
     const int32_t spec[3] = {a, b, c};
@@ -724,6 +732,7 @@ static int post_pipe(VkPipeline *p, VkShaderModule fs, int a, int b, int c, VkRe
     rs.polygonMode = VK_POLYGON_MODE_FILL; rs.cullMode = VK_CULL_MODE_NONE; rs.lineWidth = 1.0f; mi.rasterizationSamples = samples;
     ds.depthCompareOp = VK_COMPARE_OP_ALWAYS;
     ba.blendEnable = add ? VK_TRUE : VK_FALSE; ba.srcColorBlendFactor = ba.dstColorBlendFactor = ba.srcAlphaBlendFactor = VK_BLEND_FACTOR_ONE; ba.colorWriteMask = 15;
+    if (add == 2) { ba.dstColorBlendFactor = VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA; ba.colorWriteMask = 7; }     /* over it */
     bs.attachmentCount = 1; bs.pAttachments = &ba; di.dynamicStateCount = 2; di.pDynamicStates = dy;
     ci.stageCount = 2; ci.pStages = st; ci.pVertexInputState = &vi; ci.pInputAssemblyState = &ia; ci.pViewportState = &vp; ci.pRasterizationState = &rs;
     ci.pMultisampleState = &mi; ci.pDepthStencilState = depth ? &ds : NULL; ci.pColorBlendState = &bs; ci.pDynamicState = &di; ci.layout = V.post_pl; ci.renderPass = pass;
@@ -758,11 +767,11 @@ static int post_make(void) {
     VkPushConstantRange pr = {VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof(PostPush)};
     VkPipelineLayoutCreateInfo pi = {VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO};
     VkShaderModuleCreateInfo mi = {VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO};
-    VkDescriptorPoolSize ps = {VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, GLOWS + 4};
+    VkDescriptorPoolSize ps = {VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, GLOWS + 6};
     VkDescriptorPoolCreateInfo dpi = {VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO};
     VkDescriptorPool pool;
     uint32_t w = V.W, h = V.H;
-    int i, k;
+    int i;
     dsl[0] = dsl[1] = dsl[2] = V.dsl;
     pi.setLayoutCount = 3; pi.pSetLayouts = dsl; pi.pushConstantRangeCount = 1; pi.pPushConstantRanges = &pr;
     if (!good(vkCreatePipelineLayout(V.dev, &pi, NULL, &V.post_pl), "effects")) return 0;
@@ -771,6 +780,11 @@ static int post_make(void) {
     mi.codeSize = sizeof spv_look_frag; mi.pCode = spv_look_frag; if (!good(vkCreateShaderModule(V.dev, &mi, NULL, &V.look_fs), "effects")) return 0;
     if (V.main.ms) { mi.codeSize = sizeof spv_shade_ms_frag; mi.pCode = spv_shade_ms_frag; } else { mi.codeSize = sizeof spv_shade_frag; mi.pCode = spv_shade_frag; }
     if (!good(vkCreateShaderModule(V.dev, &mi, NULL, &V.shade_fs), "effects")) return 0;
+    if (V.main.ms) { mi.codeSize = sizeof spv_wet_ms_frag; mi.pCode = spv_wet_ms_frag; } else { mi.codeSize = sizeof spv_wet_frag; mi.pCode = spv_wet_frag; }
+    if (!good(vkCreateShaderModule(V.dev, &mi, NULL, &V.wet_fs), "effects")) return 0;
+    if (V.main.ms) { mi.codeSize = sizeof spv_rays_ms_frag; mi.pCode = spv_rays_ms_frag; } else { mi.codeSize = sizeof spv_rays_frag; mi.pCode = spv_rays_frag; }
+    if (!good(vkCreateShaderModule(V.dev, &mi, NULL, &V.rays_fs), "effects")) return 0;
+    mi.codeSize = sizeof spv_smear_frag; mi.pCode = spv_smear_frag; if (!good(vkCreateShaderModule(V.dev, &mi, NULL, &V.smear_fs), "effects")) return 0;
     mi.codeSize = sizeof spv_smooth_frag; mi.pCode = spv_smooth_frag; if (!good(vkCreateShaderModule(V.dev, &mi, NULL, &V.smooth_fs), "effects")) return 0;
     for (i = 0; i < 2; i++) {
         VkAttachmentDescription a;
@@ -792,81 +806,180 @@ static int post_make(void) {
         ci.attachmentCount = 1; ci.pAttachments = &a; ci.subpassCount = 1; ci.pSubpasses = &sp; ci.dependencyCount = 2; ci.pDependencies = d;
         if (!good(vkCreateRenderPass(V.dev, &ci, NULL, &V.glow_pass[i]), "effects")) return 0;
     }
-    for (i = 0; i < 3; i++) if (!post_pipe(&V.glow_pipe[i], V.glow_fs, i, 0, 0, V.glow_pass[i == 2], VK_SAMPLE_COUNT_1_BIT, i == 2, 0)) return 0;
-    for (i = 0; i < 3; i++)
-        for (k = 0; k < 4; k++)
-            if (!post_pipe(&V.look_pipe[i][k & 1][k >> 1], V.look_fs, i, k & 1, k >> 1, V.pass[1][0], V.samples, 0, 1)) return 0;
-    if (!post_pipe(&V.glow_pipe[3], V.shade_fs, 0, 0, 0, V.glow_pass[0], VK_SAMPLE_COUNT_1_BIT, 0, 0) ||
-        !post_pipe(&V.glow_pipe[4], V.smooth_fs, 0, 0, 0, V.glow_pass[0], VK_SAMPLE_COUNT_1_BIT, 0, 0)) return 0;
-    dpi.maxSets = GLOWS + 4; dpi.poolSizeCount = 1; dpi.pPoolSizes = &ps;
+    {
+        const VkShaderModule fs[9] = {V.glow_fs, V.glow_fs, V.glow_fs, V.shade_fs, V.smooth_fs, V.wet_fs, V.smear_fs, V.rays_fs, V.rays_fs};
+        for (i = 0; i < 9; i++) { const int add = i == 2 || i == 8; if (!post_pipe(&V.glow_pipe[i], fs[i], i < 3 ? i : 0, 0, 0, V.glow_pass[add], VK_SAMPLE_COUNT_1_BIT, add, 0)) return 0; }
+        if (!post_pipe(&V.wet_pipe, V.smear_fs, 1, 0, 0, V.pass[1][0], V.samples, 2, 1)) return 0;
+    }
+    dpi.maxSets = GLOWS + 6; dpi.poolSizeCount = 1; dpi.pPoolSizes = &ps;
     if (!good(vkCreateDescriptorPool(V.dev, &dpi, NULL, &pool), "effects") || !post_set(pool, &V.picture_set, V.picture.view, 0)) return 0;
     if (V.can_shade && !post_set(pool, &V.depth_set, V.main.depth.view, 1)) return 0;
-    for (i = 0; i < 2; i++) if (!glow_make(&V.sh[i], pool, (V.W + 1) / 2, (V.H + 1) / 2)) return 0;
+    for (i = 0; i < 2; i++) if (!glow_make(&V.sh[i], pool, (V.W + 1) / 2, (V.H + 1) / 2) || !glow_make(&V.wt[i], pool, (V.W + 1) / 2, (V.H + 1) / 2)) return 0;
     do { w = (w + 1) / 2; h = (h + 1) / 2; } while (h > 800);          /* as wide on the screen at every resolution, and never much work */
     for (i = 0; i < GLOWS; i++, w = SDL_max((w + 1) / 2, 1u), h = SDL_max((h + 1) / 2, 1u)) if (!glow_make(&V.g[i], pool, w, h)) return 0;
     return 1;
 }
 
-static void glow_step(int step, const Glow *to, VkDescriptorSet from, float tx, float ty, float amount, const float area[4]) {
+/* one step of an effect: from (and with, when given) drawn through pipeline step into to */
+static void glow_step(int step, const Glow *to, VkDescriptorSet from, VkDescriptorSet with, float tx, float ty, float amount, PostPush *u) {
     VkRenderPassBeginInfo bi = {VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO};
     VkViewport vp = {0, 0, (float)to->w, (float)to->h, 0, 1};
     VkRect2D sc = {{0, 0}, {to->w, to->h}};
-    PostPush u = {tx, ty, amount, 0, {area[0], area[1], area[2], area[3]}};
-    bi.renderPass = V.glow_pass[step == 2]; bi.framebuffer = to->fb; bi.renderArea = sc;
+    VkDescriptorSet set[2];
+    set[0] = from; set[1] = with;
+    u->tx = tx; u->ty = ty; u->amount = amount;
+    bi.renderPass = V.glow_pass[step == 2 || step == 8]; bi.framebuffer = to->fb; bi.renderArea = sc;
     vkCmdBeginRenderPass(V.f->cb, &bi, VK_SUBPASS_CONTENTS_INLINE);
     vkCmdBindPipeline(V.f->cb, VK_PIPELINE_BIND_POINT_GRAPHICS, V.glow_pipe[step]);
     vkCmdSetViewport(V.f->cb, 0, 1, &vp); vkCmdSetScissor(V.f->cb, 0, 1, &sc);
-    vkCmdBindDescriptorSets(V.f->cb, VK_PIPELINE_BIND_POINT_GRAPHICS, V.post_pl, 0, 1, &from, 0, NULL);
-    vkCmdPushConstants(V.f->cb, V.post_pl, VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof u, &u);
+    vkCmdBindDescriptorSets(V.f->cb, VK_PIPELINE_BIND_POINT_GRAPHICS, V.post_pl, 0, with ? 2 : 1, set, 0, NULL);
+    vkCmdPushConstants(V.f->cb, V.post_pl, VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof *u, u);
     vkCmdDraw(V.f->cb, 3, 1, 0, 0);
     vkCmdEndRenderPass(V.f->cb);
+}
+
+static void measured(void);
+
+/* drawn over the scene in V.scene; the game's own pipelines and sets have to be given again afterwards */
+static void over(VkPipeline p, const VkDescriptorSet *set, uint32_t n, const PostPush *u) {
+    const int *a = V.scene;
+    const VkRect2D sc = {{a[0], a[1]}, {(uint32_t)(a[2] - a[0]), (uint32_t)(a[3] - a[1])}};
+    pass_begin();
+    vkCmdBindPipeline(V.f->cb, VK_PIPELINE_BIND_POINT_GRAPHICS, p);
+    vkCmdSetScissor(V.f->cb, 0, 1, &sc);
+    vkCmdBindDescriptorSets(V.f->cb, VK_PIPELINE_BIND_POINT_GRAPHICS, V.post_pl, 0, n, set, 0, NULL);
+    vkCmdPushConstants(V.f->cb, V.post_pl, VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof *u, u);
+    vkCmdDraw(V.f->cb, 3, 1, 0, 0);
+    V.cur_pipe = VK_NULL_HANDLE; V.cur_set = VK_NULL_HANDLE; V.cur_buf = VK_NULL_HANDLE; V.push_ok = 0;
+}
+
+/* Spray hangs over the wet ground, and must not be taken for it: kept here until that is done. */
+typedef struct Later { GfxState s; uint32_t at, n; int lamp; } Later;
+static Later *g_later;
+static GfxVertex *g_later_v;
+static uint32_t g_later_n, g_later_room, g_later_vn, g_later_vroom;
+static void smoke_keep(const GfxState *s, const GfxVertex *v, uint32_t n, int lamp) {
+    Later *l;
+    if (g_later_n == g_later_room) { g_later_room = g_later_room * 2 + 64; g_later = (Later *)realloc(g_later, g_later_room * sizeof *g_later); }
+    if (g_later_vn + n > g_later_vroom) { g_later_vroom = (g_later_vn + n) * 2 + 4096; g_later_v = (GfxVertex *)realloc(g_later_v, g_later_vroom * sizeof *g_later_v); }
+    if (!g_later || !g_later_v) rt_fatal(NULL, "There is no memory left.");
+    l = &g_later[g_later_n++];
+    l->s = *s; l->s.depth_write = 0; l->at = g_later_vn; l->n = n; l->lamp = lamp;
+    memcpy(g_later_v + g_later_vn, v, n * sizeof *v); g_later_vn += n;
+}
+static void smoke_draw(void) {
+    const int sx0 = V.sx0, sy0 = V.sy0, sx1 = V.sx1, sy1 = V.sy1;
+    uint32_t i;
+    if (!g_later_n) return;
+    V.sx0 = V.scene[0]; V.sy0 = V.scene[1]; V.sx1 = V.scene[2]; V.sy1 = V.scene[3];
+    pass_begin(); set_scissor();
+    for (i = 0; i < g_later_n; i++) {
+        const Later *l = &g_later[i];
+        draw_with(&l->s, GFX_TRIS, g_later_v + l->at, l->n, l->s.tex > 0 && l->s.tex < MAX_TEX && V.tex[l->s.tex].made ? &V.tex[l->s.tex] : NULL, l->lamp, 0);
+    }
+    g_later_n = g_later_vn = 0;
+    V.sx0 = sx0; V.sy0 = sy0; V.sx1 = sx1; V.sy1 = sy1;
+    set_scissor();
+}
+
+/* where the sun is for this scene, 0 to 1 across the surface, and how strong its rays: u->sun */
+static int sun_for(const int *a, PostPush *u) {
+    const float w = (float)(a[2] - a[0]), h = (float)(a[3] - a[1]), x = (V.sun[0] - (float)a[0]) / w, y = (V.sun[1] - (float)a[1]) / h;
+    const float out = SDL_max(SDL_max(-x, x - 1.0f), SDL_max(-y, y - 1.0f)), day = V.light[0] * 0.3f + V.light[1] * 0.59f + V.light[2] * 0.11f;
+    const float k = SDL_clamp(1.0f - out / 0.25f, 0.0f, 1.0f) * SDL_clamp((day - 0.22f) / 0.15f, 0.0f, 1.0f);       /* not the moon */
+    u->sun[0] = V.sun[0] / (float)V.W; u->sun[1] = V.sun[1] / (float)V.H; u->sun[2] = k;
+    return V.sun_seen && k > 0.02f;
 }
 
 /* the scene in V.scene is drawn; the gauges come next */
 static void scene_done(void) {
     const int *a = V.scene, large = (int64_t)(a[2] - a[0]) * (a[3] - a[1]) * 4 > (int64_t)V.W * V.H;
-    const int glow = V.glow && large && V.lamps, look = V.look, shade = V.shade && V.can_shade && large;
-    const float area[4] = {(float)a[0] / (float)V.W, (float)a[1] / (float)V.H, (float)a[2] / (float)V.W, (float)a[3] / (float)V.H};
-    int i;
-    V.tested = V.lamps = 0;
-    if (!(glow || look || shade || V.soft) || a[2] <= a[0] || a[3] <= a[1]) return;
-    for (i = 0; i < V.ndone; i++) if (!memcmp(V.done_at[i], a, sizeof V.done_at[i])) return;        /* once each */
+    const VkView *e = &V.view[V.nview > 0];
+    const float fast = SDL_clamp((e->speed - 18.0f) / 55.0f, 0.0f, 1.2f), strong = V.glow > 1 ? 3.0f : 1.4f, part = (float)(a[3] - a[1]) / (float)V.H;
+    const int look = V.look, shade = V.shade && V.can_shade && large, wet = V.wet && V.can_shade && large && e->rain, blur = V.blur && large && fast > 0;
+    int glow = V.glow && large && V.lamps, rays, i;
+    PostPush u;
+    if (!V.light_now) measured();        /* no headlights: all of it is the ground */
+    memset(&u, 0, sizeof u);
+    u.area[0] = (float)a[0] / (float)V.W; u.area[1] = (float)a[1] / (float)V.H; u.area[2] = (float)a[2] / (float)V.W; u.area[3] = (float)a[3] / (float)V.H;
+    memcpy(u.right, e->right, sizeof u.right); memcpy(u.up, e->up, sizeof u.up); memcpy(u.front, e->front, sizeof u.front);
+    rays = V.rays && V.can_shade && large && sun_for(a, &u);
+    V.tested = V.lamps = 0; V.sun_seen = 0;
+    if (!(glow || look || shade || wet || rays || blur || V.soft) || a[2] <= a[0] || a[3] <= a[1]) { V.nview += large; smoke_draw(); return; }
+    for (i = 0; i < V.ndone; i++) if (!memcmp(V.done_at[i], a, sizeof V.done_at[i])) { smoke_draw(); return; }        /* once each */
+    V.nview += large;
     if (V.ndone < 8) memcpy(V.done_at[V.ndone++], a, sizeof V.done_at[0]);
-    pass_end();
-    main_to_picture();
-    turn(V.f->cb, V.picture.img, COLOR, 0, 1, L_SRC, L_TEX);
-    if (shade) {
+    if (wet) {                           /* first, and then the spray over it */
+        PostPush v = u;
+        for (i = 0; i < 3; i++) v.sun[i] = V.light[i];           /* wet.frag: the colour of the light */
+        v.look = (float)(V.serial % 100000) * 0.016f;            /* and the time, for what drips into it */
+        pass_end(); main_to_picture();
+        turn(V.f->cb, V.picture.img, COLOR, 0, 1, L_SRC, L_TEX);
         turn(V.f->cb, V.main.depth.img, depth_aspect(), 0, 1, VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL, VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL);
-        glow_step(3, &V.sh[0], V.depth_set, 0, 0, V.shade > 1 ? 8.0f : 4.5f, area);
-        glow_step(4, &V.sh[1], V.sh[0].set, 0, 0, 0, area);
+        glow_step(5, &V.wt[0], V.depth_set, V.picture_set, 0, 0, V.wet > 1 ? 1.0f : 0.6f, &v);
+        glow_step(6, &V.wt[1], V.wt[0].set, VK_NULL_HANDLE, 0, 0, 0, &v);
         turn(V.f->cb, V.main.depth.img, depth_aspect(), 0, 1, VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL, VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL);
+        over(V.wet_pipe, &V.wt[1].set, 1, &v);
+        pass_end();
+        turn(V.f->cb, V.picture.img, COLOR, 0, 1, L_TEX, L_SRC);
+    }
+    smoke_draw();
+    if (!(glow || look || shade || rays || blur || V.soft)) return;
+    pass_end(); main_to_picture();
+    turn(V.f->cb, V.picture.img, COLOR, 0, 1, L_SRC, L_TEX);
+    if (shade || rays) turn(V.f->cb, V.main.depth.img, depth_aspect(), 0, 1, VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL, VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL);
+    if (shade) {
+        glow_step(3, &V.sh[0], V.depth_set, VK_NULL_HANDLE, 0, 0, V.shade > 1 ? 8.0f : 4.5f, &u);
+        glow_step(4, &V.sh[1], V.sh[0].set, VK_NULL_HANDLE, 0, 0, 0, &u);
     }
     if (glow) {
-        glow_step(0, &V.g[0], V.picture_set, 1.0f / (float)V.g[0].w, 1.0f / (float)V.g[0].h, 0, area);
-        for (i = 1; i < GLOWS; i++) glow_step(1, &V.g[i], V.g[i - 1].set, 1.0f / (float)V.g[i - 1].w, 1.0f / (float)V.g[i - 1].h, 0, area);
-        for (i = GLOWS - 2; i >= 0; i--) glow_step(2, &V.g[i], V.g[i + 1].set, 1.0f / (float)V.g[i + 1].w, 1.0f / (float)V.g[i + 1].h, 0, area);
+        glow_step(0, &V.g[0], V.picture_set, VK_NULL_HANDLE, 1.0f / (float)V.g[0].w, 1.0f / (float)V.g[0].h, 0, &u);
+        for (i = 1; i < GLOWS; i++) glow_step(1, &V.g[i], V.g[i - 1].set, VK_NULL_HANDLE, 1.0f / (float)V.g[i - 1].w, 1.0f / (float)V.g[i - 1].h, 0, &u);
+        for (i = GLOWS - 2; i >= 0; i--) glow_step(2, &V.g[i], V.g[i + 1].set, VK_NULL_HANDLE, 1.0f / (float)V.g[i + 1].w, 1.0f / (float)V.g[i + 1].h, 0, &u);
     }
-    pass_begin();
+    if (rays) {                          /* into the glow's picture, which is added to the scene in any case */
+        const float k = u.sun[2];
+        u.sun[2] = k * (V.rays > 1 ? 3.2f : 1.9f) / (strong * part);
+        glow_step(glow ? 8 : 7, &V.g[0], V.depth_set, V.picture_set, 0, 0, 0, &u);
+        glow = 1;
+    }
+    if (shade || rays) turn(V.f->cb, V.main.depth.img, depth_aspect(), 0, 1, VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL, VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL);
     {
-        PostPush u = {0, 0, (V.glow > 1 ? 3.0f : 1.4f) * (float)(a[3] - a[1]) / (float)V.H, V.soft ? 1.0f : 0, {0, 0, 1, 1}};
-        VkRect2D sc = {{a[0], a[1]}, {(uint32_t)(a[2] - a[0]), (uint32_t)(a[3] - a[1])}};
+        VkPipeline *p = &V.look_pipe[look][glow][shade];
         VkDescriptorSet set[3];
         set[0] = V.picture_set; set[1] = V.g[0].set; set[2] = V.sh[1].set;
-        vkCmdBindPipeline(V.f->cb, VK_PIPELINE_BIND_POINT_GRAPHICS, V.look_pipe[look][glow][shade]);
-        vkCmdSetScissor(V.f->cb, 0, 1, &sc);
-        vkCmdBindDescriptorSets(V.f->cb, VK_PIPELINE_BIND_POINT_GRAPHICS, V.post_pl, 0, 3, set, 0, NULL);
-        vkCmdPushConstants(V.f->cb, V.post_pl, VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof u, &u);
-        vkCmdDraw(V.f->cb, 3, 1, 0, 0);
+        u.amount = strong * part; u.look = V.soft ? 1.0f : 0;
+        u.sun[3] = blur ? fast * (V.blur > 1 ? 0.14f : 0.06f) : 0;
+        if (!*p) post_pipe(p, V.look_fs, look, glow, shade, V.pass[1][0], V.samples, 0, 1);
+        over(*p, set, 3, &u);
     }
     pass_end();
     turn(V.f->cb, V.picture.img, COLOR, 0, 1, L_TEX, L_SRC);
-    V.cur_pipe = VK_NULL_HANDLE; V.cur_set = VK_NULL_HANDLE; V.cur_buf = VK_NULL_HANDLE; V.push_ok = 0;
 }
 
-void vk_effects(int glow, int look, int shade, float fog, int race) {
-    if (V.tested && !race) scene_done();
-    V.glow = SDL_clamp(glow, 0, 2); V.look = SDL_clamp(look, 0, 2); V.shade = SDL_clamp(shade, 0, 2); V.race = race;
-    V.fog = V.soft && race ? fog : 0;
+void vk_effects(const VkFx *f) {
+    if (V.tested && !f->race) scene_done();
+    V.glow = SDL_clamp(f->glow, 0, 2); V.look = SDL_clamp(f->look, 0, 2); V.shade = SDL_clamp(f->shade, 0, 2);
+    V.wet = SDL_clamp(f->wet, 0, 2); V.rays = SDL_clamp(f->rays, 0, 2); V.blur = SDL_clamp(f->blur, 0, 2); V.race = f->race;
+    V.fog = V.soft && f->race ? f->fog : 0;
+}
+void vk_view(const VkView v[2]) { memcpy(V.view, v, sizeof V.view); }
+
+/* the sun or the moon: in the sky, before anything with a depth test, one small square flat to the viewer */
+static void find_sun(const GfxState *s, int prim, const GfxVertex *v, uint32_t n) {
+    const Tex *t;
+    float x0, x1, y0, y1;
+    uint32_t i;
+    if (V.tested || s->depth_test || prim != GFX_TRIS || n != 6 || !s->blend || s->blend_fn > GFX_BLEND_ADD || s->tex <= 0 || s->tex >= MAX_TEX) return;
+    t = &V.tex[s->tex];
+    if (!t->made || t->gw != t->gh || t->gw > 64 || v[0].rhw > 0.5f) return;
+    x0 = x1 = v[0].x; y0 = y1 = v[0].y;
+    for (i = 1; i < 6; i++) {
+        if (v[i].rhw != v[0].rhw) return;
+        x0 = SDL_min(x0, v[i].x); x1 = SDL_max(x1, v[i].x); y0 = SDL_min(y0, v[i].y); y1 = SDL_max(y1, v[i].y);
+    }
+    if (x1 - x0 < 2.0f || x1 - x0 > (float)V.W * 0.5f) return;
+    V.sun[0] = (x0 + x1) * 0.5f; V.sun[1] = (y0 + y1) * 0.5f; V.sun_seen = 1;
 }
 
 /* A light: small sprites flat to the viewer. In the sky (before anything with a depth test) that is the sun or the
@@ -906,28 +1019,30 @@ static void measure(const GfxState *s, const GfxVertex *v, uint32_t n) {
 static void measured(void) {
     int i;
     for (i = 0; i < 3; i++) { V.light_sum[i] += V.ground[i]; V.ground[i] = 0; }
-    V.light_n += V.ground_n; V.ground_n = 0;
+    V.light_n += V.ground_n; V.ground_n = 0; V.light_now = 1;
 }
 
 void vk_draw(const GfxState *s, int prim, const GfxVertex *v, uint32_t n) {
     Tex *t = s->tex > 0 && s->tex < MAX_TEX && V.tex[s->tex].made ? &V.tex[s->tex] : NULL;
     int lamp = 0;
-    if (V.race && !V.is_small && (V.glow || V.look || V.shade || V.soft)) {
+    if (V.race && !V.is_small && (V.glow || V.look || V.shade || V.soft || V.wet || V.rays || V.blur)) {
         if (V.tested && !s->depth_test) scene_done();
+        if (V.rays) find_sun(s, prim, v, n);
         if (V.glow) { lamp = is_lamp(s, prim, v, n) ? 2 : 1; V.lamps += lamp == 2; }
         if (s->depth_test) {
             V.tested++;
             V.scene[0] = SDL_clamp(V.sx0, 0, (int)V.W); V.scene[1] = SDL_clamp(V.sy0, 0, (int)V.H);
             V.scene[2] = SDL_clamp(V.sx1, 0, (int)V.W); V.scene[3] = SDL_clamp(V.sy1, 0, (int)V.H);
         }
-        if (V.soft) {
+        if (V.soft || V.wet || V.rays) {
             measure(s, v, n);
-            if (lamp < 2 && is_beam(s, prim, v, n)) {
+            if (V.soft && lamp < 2 && is_beam(s, prim, v, n)) {
                 measured();
                 draw_with(s, prim, v, n, t, lamp, 1); draw_with(s, prim, v, n, t, lamp, 2);
                 return; }
         }
     }
+    if (V.race && !V.is_small && V.wet && V.can_shade && V.view[0].rain && s->depth_test && (int64_t)(V.scene[2] - V.scene[0]) * (V.scene[3] - V.scene[1]) * 4 > (int64_t)V.W * V.H && is_smoke(s, prim, v, n)) { smoke_keep(s, v, n, lamp); return; }
     if (V.race && V.shade && is_smoke(s, prim, v, n)) { GfxState a = *s; a.depth_write = 0; draw_with(&a, prim, v, n, t, lamp, 0); return; }
     draw_with(s, prim, v, n, t, lamp, 0);
 }
@@ -1157,7 +1272,7 @@ void vk_present(int vsync, int r[4], const VkHooks *hk) {
         for (i = 0; i < 3; i++) V.light[i] += (SDL_expf((float)(V.light_sum[i] / V.light_n)) - V.light[i]) * (V.light[i] > 0 ? 0.1f : 1.0f);
     }
     memset(V.light_sum, 0, sizeof V.light_sum); V.light_n = 0;
-    memset(V.ground, 0, sizeof V.ground); V.ground_n = 0;
+    memset(V.ground, 0, sizeof V.ground); V.ground_n = 0; V.light_now = 0; V.nview = 0; V.sun_seen = 0;
     pass_end();
     if (V.is_small) {                    /* the mode-sized surface, scaled into the display one */
         int x0 = SDL_clamp(V.dx, 0, (int)V.W), y0 = SDL_clamp(V.dy, 0, (int)V.H), x1 = SDL_clamp(V.dx + V.dw, x0, (int)V.W), y1 = SDL_clamp(V.dy + V.dh, y0, (int)V.H);

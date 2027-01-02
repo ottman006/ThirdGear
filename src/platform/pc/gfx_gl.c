@@ -37,7 +37,7 @@ char g_textures[1024];                  /* main_pc.c: --textures, the folder wit
 
 int gfx_fullscreen = -1;                /* main_pc.c: --fullscreen 1, --windowed 0; -1: port.txt fullscreen */
 
-enum { C_VIEWPORT, C_CLEAR, C_DRAW, C_PRESENT, C_TEXNEW, C_TEXUP, C_TEXFREE, C_READ, C_WRITE, C_TARGET };
+enum { C_VIEWPORT, C_CLEAR, C_DRAW, C_PRESENT, C_TEXNEW, C_TEXUP, C_TEXFREE, C_READ, C_WRITE, C_TARGET, C_VIEW };
 
 typedef struct Cmd {
     struct Cmd *next;
@@ -510,7 +510,8 @@ static void fps_draw(int px, int py, int pw, int ph) {
 
 /* Glow and colours (port.txt glow = off, soft or strong; colors = original, vivid or sunset), in Vulkan only.
  * F10, or a controller's right stick pressed in, goes to the next colours while you drive, and that is kept. */
-static int fx_glow = -1, fx_look, fx_shade;
+static int fx_glow = -1, fx_look, fx_shade, fx_wet, fx_rays, fx_blur;
+static int fx_level(const char *key) { const char *v = rt_cfg_str(key, "off"); return !SDL_strcasecmp(v, "strong") ? 2 : !SDL_strcasecmp(v, "soft") || !SDL_strcasecmp(v, "on") ? 1 : 0; }
 static const char *const look_key[] = {"original", "vivid", "sunset"}, *const look_name[] = {"ORIGINAL", "VIVID", "WARM SUNSET"};
 static void effects(int race, float fog) {
     if (fx_glow < 0) {
@@ -518,11 +519,14 @@ static void effects(int race, float fog) {
         int i;
         fx_glow = !SDL_strcasecmp(g, "soft") ? 1 : !SDL_strcasecmp(g, "strong") ? 2 : 0;
         for (i = 0; i < 3; i++) if (!SDL_strcasecmp(c, look_key[i])) fx_look = i;
-        g = rt_cfg_str("contact_shading", "off");
-        fx_shade = !SDL_strcasecmp(g, "soft") ? 1 : !SDL_strcasecmp(g, "strong") ? 2 : 0;
-        if (fx_glow || fx_look || fx_shade) rt_log("gfx: glow %d, colors %s, contact shading %d", fx_glow, look_key[fx_look], fx_shade);
+        fx_shade = fx_level("contact_shading"); fx_wet = fx_level("wet_roads"); fx_rays = fx_level("sun_rays"); fx_blur = fx_level("speed_blur");
+        if (fx_glow || fx_look || fx_shade || fx_wet || fx_rays || fx_blur)
+            rt_log("gfx: glow %d, colors %s, contact shading %d, wet roads %d, sun rays %d, speed blur %d", fx_glow, look_key[fx_look], fx_shade, fx_wet, fx_rays, fx_blur);
     }
-    vk_effects(fx_glow, fx_look, fx_shade, fog, race);
+    {
+        const VkFx f = {fx_glow, fx_look, fx_shade, fx_wet, fx_rays, fx_blur, race, fog};
+        vk_effects(&f);
+    }
 }
 static void next_look(void) {
     if (!rt_race_display) return;
@@ -618,6 +622,7 @@ static void execute_vk(Cmd *c) {
     case C_TEXFREE: vk_tex_free(i[0]); break;
     case C_READ: vk_read((uint32_t *)c->data); c->data = NULL; break;
     case C_WRITE: vk_write_rows((const uint32_t *)c->data, (uint32_t)i[0], (uint32_t)i[1], (uint32_t)i[2]); break;
+    case C_VIEW: vk_view((const VkView *)c->data); break;
     case C_TARGET:
         G.small = i[0] != 0; G.dx = i[2]; G.dy = i[3]; G.dw = i[4]; G.dh = i[5];       /* for gfx_window_to_game */
         vk_target((uint32_t)i[0], (uint32_t)i[1], i[2], i[3], i[4], i[5]);
@@ -831,11 +836,37 @@ void gfx_clear(int x0, int y0, int x1, int y1, uint32_t color, int clear_color, 
 GfxVertex *gfx_vertex_space(uint32_t n) { (void)n; return NULL; }   /* gfx.h: draws are copied */
 void gfx_vertex_touch(GfxVertex *v, uint32_t n) { (void)v; (void)n; }
 
+/* What the effects need from the game, as it is when a frame's drawing starts. The viewers: 0x5e10b0 points to one
+ * each, +0x14 the place, +0x2c its right, up and front. The players' cars: 0x5e1124 and 0x9ac on, +0xa0 how they
+ * move. 0x6fd4cc: the weather. */
+static int g_viewed;
+static void view_send(void) {
+    VkView *v = (VkView *)calloc(2, sizeof *v);
+    Cmd *c = cmd(C_VIEW);
+    int i, k;
+    for (i = 0; i < 2; i++) {
+        const uint32_t e = LD32(0x5e10b0u + 4u * (uint32_t)i), car = 0x5e1124u + 0x9acu * (uint32_t)i;
+        float m = 0;
+        if (e < 0x400000u || e > 0x0B000000u) { if (i) v[1] = v[0]; break; }
+        for (k = 0; k < 3; k++) {
+            const float w = LDF32(car + 0xa0u + 4u * (uint32_t)k);
+            v[i].right[k] = LDF32(e + 0x2cu + 4u * (uint32_t)k); v[i].up[k] = LDF32(e + 0x38u + 4u * (uint32_t)k); v[i].front[k] = LDF32(e + 0x44u + 4u * (uint32_t)k);
+            m += w * w;
+        }
+        v[i].right[3] = LDF32(e + 0x14u); v[i].up[3] = LDF32(e + 0x18u); v[i].front[3] = LDF32(e + 0x1cu);
+        v[i].speed = m >= 0 && m < 40000.0f ? SDL_sqrtf(m) : 0;
+        v[i].rain = LD32(0x6fd4ccu) != 0;
+    }
+    c->data = v;
+    push(c);
+}
+
 void gfx_draw(const GfxState *s, int prim, const GfxVertex *v, uint32_t n) {
     Cmd *c = cmd(C_DRAW);
     c->st = *s;
     c->u = rt_race_display != 0;
     c->fog = thrash_fog_density();
+    if (c->u && G.vk && !g_viewed) { g_viewed = 1; view_send(); }
     c->i[0] = prim; c->i[1] = (int)n;
     c->data = malloc(n * sizeof *v);
     memcpy(c->data, v, n * sizeof *v);
@@ -899,6 +930,7 @@ void gfx_present(int vsync) {
         rt_frame_record(w1 - p_start, w1 - w0, 0, 0, 0);    /* PC: no GPU or display timing; the wait is for the render thread */
     }
     present_end_us = plat_ticks_us();
+    g_viewed = 0;
 }
 
 int gfx_tex_new(uint32_t w, uint32_t h, uint32_t levels) {

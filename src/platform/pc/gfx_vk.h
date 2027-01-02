@@ -14,9 +14,15 @@ void vk_target(uint32_t w, uint32_t h, int dx, int dy, int dw, int dh);
 void vk_viewport(int x0, int y0, int x1, int y1);
 void vk_clear(int x0, int y0, int x1, int y1, uint32_t color, int clear_color, int clear_depth);
 void vk_draw(const GfxState *s, int prim, const GfxVertex *v, uint32_t n);
-/* glow, shade: 0 off, 1 soft, 2 strong; look: 0 original, 1 vivid, 2 warm sunset; fog: how dense it is, when it goes
- * by distance alone, else 0 (used when vk_start was told soft); race: what comes is a race, not menus */
-void vk_effects(int glow, int look, int shade, float fog, int race);
+/* What is wanted over the plain picture. glow, shade, wet, rays, blur: 0 off, 1 soft, 2 strong; look: 0 original, 1 vivid,
+ * 2 warm sunset; fog: how dense it is, when it goes by distance alone, else 0 (used when vk_start was told soft);
+ * race: what comes is a race, not menus */
+typedef struct VkFx { int glow, look, shade, wet, rays, blur, race; float fog; } VkFx;
+void vk_effects(const VkFx *f);
+/* Each player's view of the frame that starts: directions in the world, in [3] of each where the viewer is (right: x,
+ * up: y, front: z); metres per second; whether it rains. */
+typedef struct VkView { float right[4], up[4], front[4], speed; int rain; } VkView;
+void vk_view(const VkView v[2]);
 /* game_w x game_h: its size in the game; a texture pack's is larger */
 void vk_tex_new(int id, uint32_t w, uint32_t h, uint32_t levels, uint32_t game_w, uint32_t game_h);
 void vk_tex_upload(int id, uint32_t level, uint32_t w, uint32_t h, const uint32_t *argb);

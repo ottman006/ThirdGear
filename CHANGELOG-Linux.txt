@@ -1,3 +1,22 @@
+ThirdGear, version 1.9
+
+New, all off until you choose them (launcher, Graphics and sound). All need the Vulkan engine.
+- Wet roads: when it rains, roads turn darker and mirror cars, fences, trees and the sky, with
+  puddles here and there. Soft or strong. Weather has to be on in the game's race options.
+- Sun rays: by day, rays of light fall past trees and hills when you drive toward the sun. Soft or
+  strong.
+- Speed blur: the edges of the picture streak past the faster you go, while your car and the road
+  ahead stay sharp. Soft or strong.
+
+Changed
+- Fog and headlights says what to do on built-in graphics: set Edge smoothing to 2x or Off with it.
+
+Good to know
+- A mirror can only show what is on the screen: what is out of view is missing from the road too.
+- Wet roads is the heaviest of the three, and only costs anything when it rains. If a rainy race is
+  slow, turn it off first.
+
+
 ThirdGear, version 1.8
 
 New, all off until you choose them (launcher, Graphics and sound)

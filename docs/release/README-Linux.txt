@@ -1,4 +1,4 @@
-ThirdGear 1.8
+ThirdGear 1.9
 A native Linux port for your own copy of Need for Speed III: Hot Pursuit.
 Unofficial. Not affiliated with EA. Free.
 
@@ -19,7 +19,7 @@ LAUNCHER
   Works with a mouse, the keyboard or a controller.
   M, or the top face button (Y), turns the music off and on. So does the speaker button.
   Graphics engine (Graphics and sound) chooses OpenGL or Vulkan. Glow, Colors, Contact
-  shading and smooth Fog and headlights need Vulkan. If the
+  shading, smooth Fog and headlights, Wet roads, Sun rays and Speed blur need Vulkan. If the
   game does not show with Vulkan, choose OpenGL again.
   Supersampling is very heavy on the graphics card: 1.5x is about twice the work, 2x four times.
   If the game slows down, turn it off first.

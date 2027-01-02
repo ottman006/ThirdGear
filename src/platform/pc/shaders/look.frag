@@ -1,6 +1,10 @@
 #version 450
 /* The finished road scene with its glow and its colours, before the gauges are drawn over it. */
-layout(push_constant) uniform P { vec2 texel; float amount; float look; vec4 area; } p;
+layout(push_constant) uniform P {
+    vec2 texel; float amount; float look; vec4 area;
+    vec4 sun;                                            /* where it is on the screen, how strong its rays; w: speed blur */
+    vec4 right, up, front;                               /* the camera's directions in the world; w: where it is */
+} p;
 layout(constant_id = 0) const int LOOK = 0;             /* 0 original, 1 vivid, 2 warm sunset */
 layout(constant_id = 1) const int GLOW = 0;
 layout(constant_id = 2) const int SHADE = 0;
@@ -12,6 +16,16 @@ layout(location = 0) out vec4 o;
 float grey(vec3 c) { return dot(c, vec3(0.299, 0.587, 0.114)); }
 void main() {
     vec3 c = texelFetch(u_tex, ivec2(gl_FragCoord.xy), 0).rgb;
+    if (p.sun.w > 0.0) {                                 /* speed: the picture runs outwards, more towards its edges */
+        vec2 s = vec2(textureSize(u_tex, 0)), d = v_uv - vec2((p.area.x + p.area.z) * 0.5, mix(p.area.y, p.area.w, 0.47));
+        float k = p.sun.w * smoothstep(0.24, 0.95, length(d * vec2(1.0, (p.area.w - p.area.y) * s.y / s.x) * 1.9));
+        if (k > 0.0005) {
+            float j = fract(52.9829189 * fract(dot(gl_FragCoord.xy, vec2(0.06711056, 0.00583715))));
+            vec3 m = vec3(0.0);
+            for (int i = 0; i < 10; i++) m += texture(u_tex, v_uv - d * k * (float(i) + j) / 10.0).rgb;
+            c = m / 10.0;
+        }
+    }
     if (p.look > 0.5) {                                 /* smooth light goes over what a screen shows: eased in, colour kept */
         float m = max(c.r, max(c.g, c.b));
         if (m > 0.65) c *= (0.65 + 0.35 * (1.0 - exp((0.65 - m) / 0.35))) / m;
