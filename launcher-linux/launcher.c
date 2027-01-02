@@ -144,6 +144,20 @@ static void folder_load(void) {
     if ((f = fopen(p, "r"))) { if (!fgets(root, sizeof root, f)) root[0] = 0; fclose(f); root[strcspn(root, "\r\n")] = 0; }
     root_state = folder_state(root);
 }
+/* RecompLauncher (recomplauncher.com) starts us with RECOMPLAUNCHER=1, a folder for all that we write, and the game's
+ * folder as --game; it updates us itself. recomplauncher.json tells it so. */
+static int managed;
+static char game_given[1100];
+static void folder_given(void) {
+    char p[1400], *r;
+    FILE *f;
+    if (!game_given[0] || folder_state(game_given)) return;
+    r = realpath(game_given, NULL);
+    snprintf(root, sizeof root, "%s", r ? r : game_given); free(r);
+    root_state = 0;
+    snprintf(p, sizeof p, "%s/gamefolder.txt", settings);
+    if ((f = fopen(p, "w"))) { fprintf(f, "%s\n", root); fclose(f); }
+}
 static void after_folder(void);
 static void music_sync(void);
 
@@ -218,7 +232,7 @@ static const struct { const char *id, *name; } track[] = {
     {"show1", "Showcase 1"}, {"show2", "Showcase 2"}, {"show3", "Showcase 3"}, {"show4", "Showcase 4"}, {"show5", "Showcase 5"}, {"show6", "Showcase 6"}, {"show7", "Showcase 7"},
 };
 #define NTRACK ((int)(sizeof track / sizeof track[0]))
-static int track_now(void) { const char *t = conf_get(&mine, "track", "lostrock"); int i; for (i = 0; i < NTRACK; i++) if (!strcmp(t, track[i].id)) return i; return 0; }
+static int track_now(void) { const char *t = conf_get(&mine, "track", "show2"); int i; for (i = 0; i < NTRACK; i++) if (!strcmp(t, track[i].id)) return i; return 11; }
 static int own_music(void) { const char *d = conf_get(&mine, "music_folder", ""); return !strcmp(conf_get(&mine, "music", "game"), "own") && d[0] && is_dir(d); }
 
 static void music_sync(void) {
@@ -566,11 +580,11 @@ static void scr_gfx(void) {
     CHOICE(&mine, "Police lights", "lights", "1", "The flashing lights behind this menu.", ONOFF);
     CHOICE(&mine, "Skip this launcher", "skip", "0", "Goes straight into the game next time. Press any button or key while it starts to get this launcher back.", ONOFF);
     if (row("ThirdGear's files", "Open", "The folder with your saves, settings, built game and logs.", 0)) run_desktop("xdg-open", base);
-    CHOICE(&mine, "Look for updates", "updates", "1", "Asks GitHub for a newer version when this launcher opens. Nothing is installed without asking you.", ONOFF);
+    if (!managed) CHOICE(&mine, "Look for updates", "updates", "1", "Asks GitHub for a newer version when this launcher opens. Nothing is installed without asking you.", ONOFF);
     {
         Update u;
         update_poll(&u);
-        if (row("Check for updates now", u.state == U_CHECKING ? "Checking..." : u.state == U_FOUND ? "New version" : u.state == U_FAILED && asked ? "No answer" : u.state == U_NONE && asked ? "You have the newest" : "v" VERSION,
+        if (!managed && row("Check for updates now", u.state == U_CHECKING ? "Checking..." : u.state == U_FOUND ? "New version" : u.state == U_FAILED && asked ? "No answer" : u.state == U_NONE && asked ? "You have the newest" : "v" VERSION,
                 u.state == U_FAILED && asked ? u.error : "Looks for a newer ThirdGear on its GitHub page.", 0)) {
             if (u.state == U_FOUND) { screen = S_UPDATE; update_back = S_GFX; return; }
             asked = 1; conf_set(&mine, "skip_version", "-"); conf_set(&mine, "update_later", "0"); update_check(VERSION);
@@ -1099,6 +1113,7 @@ static int update_offer(Update *u) {
            && atoll(conf_get(&mine, "update_later", "0")) < (long long)time(NULL);
 }
 static void update_start(void) {
+    if (managed) return;
     if (conf_int(&mine, "updates", 1) && (!getenv("TG_TEST") || getenv("TG_UPDATE_TEST"))) update_check(VERSION);
 }
 /* the first start after an update: the old version goes once this one has been on the screen for a while */
@@ -1328,6 +1343,11 @@ static int find_data(void) {
     char hid[1400], oldu[1200], dir[1100], p[1400];
     int can = 0, portable = 0;
     snprintf(home, sizeof home, "%s", pw && pw->pw_dir && pw->pw_dir[0] ? pw->pw_dir : getenv("HOME") ? getenv("HOME") : "/");
+    if (!e && getenv("RECOMPLAUNCHER_DATA") && getenv("RECOMPLAUNCHER_DATA")[0] == '/') {
+        parts_of(getenv("RECOMPLAUNCHER_DATA"));           /* it is there already; ours in it may not be */
+        mkdir(getenv("RECOMPLAUNCHER_DATA"), 0755); mkdir(saves, 0755); mkdir(settings, 0755); mkdir(built, 0755); mkdir(logs, 0755); tex_dir(p, sizeof p); mkdir(p, 0755);
+        return is_dir(saves) && is_dir(settings) && is_dir(built) && is_dir(logs) ? 1 : -1;
+    }
     if (e) { if (is_dir(e)) { parts_of(e); return 1; } snprintf(beside, sizeof beside, "%s", e); return make_data(beside, NULL) ? 1 : -1; }
     xdg = app ? NULL : getenv("XDG_DATA_HOME");
     if (xdg && xdg[0] == '/') { snprintf(usual, sizeof usual, "%s/ThirdGear", xdg); snprintf(oldu, sizeof oldu, "%s/NFS3", xdg); }
@@ -1376,7 +1396,7 @@ static void stick_nav(void) {                      /* stick and d-pad, repeating
 }
 
 static void first_screen(void) {
-    folder_load();
+    folder_load(); folder_given();
     music_sync();
     update_start();
     if (!getenv("TG_TEST") || getenv("TG_MEET_TEST")) meet_start(VERSION);
@@ -1397,6 +1417,8 @@ int main(int argc, char **argv) {
     if (getenv("TG_KIT")) snprintf(kit, sizeof kit, "%s", getenv("TG_KIT"));
     if (getenv("TG_GAME")) snprintf(game_exe, sizeof game_exe, "%s", getenv("TG_GAME"));
     for (i = 1; i < argc; i++) if (!strcmp(argv[i], "--version")) { puts("ThirdGear " VERSION); return 0; }
+    for (i = 1; i + 1 < argc; i++) if (!strcmp(argv[i], "--game")) snprintf(game_given, sizeof game_given, "%s", argv[i + 1]);
+    managed = getenv("RECOMPLAUNCHER") && getenv("RECOMPLAUNCHER")[0] == '1';
     if (getenv("APPIMAGE") && is_file(getenv("APPIMAGE"))) { char *r_ = realpath(getenv("APPIMAGE"), NULL); snprintf(app_path, sizeof app_path, "%s", r_ ? r_ : getenv("APPIMAGE")); free(r_); }
     i = find_data();
     if (i < 0) {

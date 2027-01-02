@@ -1,12 +1,13 @@
 {
   "$schema": "https://recomplauncher.com/schema/recomplauncher.json",
   "format": 1,
-  "name": "Need for Speed III: Hot Pursuit (NFS3 native port)",
-  "repo": "Buyukcaglar/NFS3",
+  "name": "ThirdGear",
+  "repo": "ottman006/ThirdGear",
   "inputs": [
     {
       "id": "game",
-      "label": "Your Need for Speed III: Hot Pursuit with the Modern Patch v1.6.1 applied (veg.by): the game folder that holds nfs3.exe, fedata and gamedata.",
+      "label": "Your Need for Speed III: Hot Pursuit (PC) folder, with Modern Patch v1.6.1 in it: the one that holds nfs3.exe, fedata and gamedata.",
+      "help": "Modern Patch is free, from veg.by. Put it over your copy of the game first.",
       "formats": [
         {
           "type": "folder"
@@ -19,43 +20,53 @@
   ],
   "start": {
     "program": [
-      "nfs3.exe"
+      "ThirdGear.AppImage"
     ],
     "args": [
+      "--game",
       "{input:game}"
-    ]
+    ],
+    "opens": "launcher"
   },
   "saves": [
-    "{install}/USER/fedata",
-    "{install}/USER/online.txt"
+    "{data}/Saves",
+    "{data}/Settings"
   ],
   "folders": {
     "saves": [
       {
-        "path": "{install}/USER"
+        "path": "{data}/Saves"
       }
     ],
     "logs": [
       {
-        "path": "{install}/USER"
+        "path": "{data}/Logs"
+      }
+    ],
+    "textures": [
+      {
+        "path": "{data}/Textures"
       }
     ]
   },
   "actions": [
     {
       "id": "saves",
-      "label": "Saves and log",
-      "help": "Open the folder your saves, settings and the log (nfs3.log) are in.",
+      "label": "Open Saves",
       "open": "saves"
+    },
+    {
+      "id": "textures",
+      "label": "Open Texture Packs",
+      "open": "textures"
     }
   ],
-  "exit_codes": {
-    "1": "It couldn't start: the game folder doesn't hold the game with the Modern Patch v1.6.1 applied (its nfs3.exe, fedata and gamedata; the original game's nfs3.exe doesn't run). Apply the patch, or pick the patched folder on the game's page.",
-    "3": "The game stopped with an error. The log (nfs3.log in Saves and log) says why."
-  },
   "system": {
-    "windows": {
-      "version": "10"
+    "linux": {
+      "glibc": "2.38",
+      "graphics": {
+        "opengl": "2.1"
+      }
     }
   }
 }
