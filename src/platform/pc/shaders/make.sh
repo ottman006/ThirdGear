@@ -18,3 +18,6 @@ for m in "-DSMOOTH" "-DSMOOTH -DMS=1"; do
     case "$m" in *MS*) n=spv_even_ms_frag;; *) n=spv_even_frag;; esac
     glslangValidator -V --target-env vulkan1.0 $m --vn "$n" -o tmp.h lit.frag; cat tmp.h >> game_spv.h; rm tmp.h
 done
+for f in show.vert show.frag; do
+    glslangValidator -V --target-env vulkan1.2 --vn "spv_$(echo "$f" | tr . _)" -o tmp.h "$f"; cat tmp.h >> game_spv.h; rm tmp.h
+done

@@ -8,6 +8,8 @@ New, off until you choose it (launcher, Graphics and sound). Needs the Vulkan en
   - At night, headlights light the road ahead and what stands beside it, with soft shadows. Your own
     are the brightest; those of cars behind you only give a hint.
   - Police cars with their siren on throw red and blue light on the road, banks, trees and cars.
+  - The spinning car in the menus stands under showroom lights: they show in the paint and the glass
+    as it turns, and the car throws a soft shadow on the floor.
   It needs a graphics card with ray tracing: AMD RX 6000, NVIDIA RTX 2000, Intel Arc or newer. On
   others the game runs without it.
 
@@ -33,6 +35,11 @@ New, all off until you choose them (launcher, Graphics and sound). All need the 
   strong.
 - Speed blur: the edges of the picture streak past the faster you go, while your car and the road
   ahead stay sharp. Soft or strong.
+
+Also new
+- Works with RecompLauncher (recomplauncher.com): it asks for your game folder, keeps your saves and
+  settings in its own place, and updates ThirdGear itself.
+- The launcher starts with the song Showcase 2. If you picked a song, yours stays.
 
 Fixed
 - At night, thin lines of light no longer show along ridges, banks, roofs and road edges in the

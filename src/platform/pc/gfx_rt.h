@@ -22,6 +22,10 @@ static struct {
     VkPipeline light, smooth, lit;
     Glow lt[2];
     RtScene now;
+    /* the car in the menu */
+    struct { RtShape car; VkAccelerationStructureKHR as; RtBuf store, scratch, inst; VkDescriptorSet set; } show[FRAMES];
+    VkDescriptorSetLayout show_dsl; VkPipelineLayout show_pl; VkShaderModule show_vs, show_fs; VkPipeline show_pipe[3];
+    uint64_t show_serial; float show_mid[3], show_floor; int show_ok;
 } R;
 
 static int rt_buf(RtBuf *b, VkDeviceSize size, VkBufferUsageFlags use, int host) {
@@ -73,7 +77,7 @@ static void rt_wait(VkCommandBuffer cb, VkPipelineStageFlags to, VkAccessFlags w
     vkCmdPipelineBarrier(cb, VK_PIPELINE_STAGE_ACCELERATION_STRUCTURE_BUILD_BIT_KHR, to, 0, 1, &b, 0, NULL, 0, NULL);
 }
 
-static int rt_as(VkAccelerationStructureTypeKHR type, uint32_t ngeo, const VkAccelerationStructureGeometryKHR *g, const uint32_t *count, VkAccelerationStructureKHR *as, RtBuf *store, RtBuf *scratch, VkCommandBuffer cb) {
+static int rt_as(VkAccelerationStructureTypeKHR type, uint32_t ngeo, const VkAccelerationStructureGeometryKHR *g, const uint32_t *count, uint32_t room_for, VkAccelerationStructureKHR *as, RtBuf *store, RtBuf *scratch, VkCommandBuffer cb) {
     VkAccelerationStructureBuildGeometryInfoKHR b = {VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_BUILD_GEOMETRY_INFO_KHR};
     VkAccelerationStructureBuildSizesInfoKHR z = {VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_BUILD_SIZES_INFO_KHR};
     VkAccelerationStructureBuildRangeInfoKHR r[2];
@@ -86,7 +90,7 @@ static int rt_as(VkAccelerationStructureTypeKHR type, uint32_t ngeo, const VkAcc
     if (!*as) {
         VkAccelerationStructureCreateInfoKHR ci = {VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_CREATE_INFO_KHR};
         uint32_t most[2];
-        for (i = 0; i < ngeo; i++) most[i] = type == VK_ACCELERATION_STRUCTURE_TYPE_TOP_LEVEL_KHR ? RT_CARS + 1 : count[i];
+        for (i = 0; i < ngeo; i++) most[i] = room_for ? room_for : count[i];
         vkGetAccelerationStructureBuildSizesKHR(V.dev, VK_ACCELERATION_STRUCTURE_BUILD_TYPE_DEVICE_KHR, &b, most, &z);
         if (!rt_buf(store, z.accelerationStructureSize, VK_BUFFER_USAGE_ACCELERATION_STRUCTURE_STORAGE_BIT_KHR, 0) || !rt_buf(scratch, z.buildScratchSize + R.align, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, 0)) return 0;
         ci.buffer = store->buf; ci.size = z.accelerationStructureSize; ci.type = type;
@@ -126,7 +130,7 @@ void vk_rt_mesh(int id, RtMesh *m) {
         g[n].geometry.triangles.vertexData.deviceAddress = s->pos.at + (VkDeviceAddress)a * 36; g[n].geometry.triangles.indexType = VK_INDEX_TYPE_NONE_KHR;
         count[n++] = k;
     }
-    if (!rt_as(VK_ACCELERATION_STRUCTURE_TYPE_BOTTOM_LEVEL_KHR, n, g, count, &s->as, &s->store, &s->scratch, V.f->up)) { R.can = 0; return; }
+    if (!rt_as(VK_ACCELERATION_STRUCTURE_TYPE_BOTTOM_LEVEL_KHR, n, g, count, 0, &s->as, &s->store, &s->scratch, V.f->up)) { R.can = 0; return; }
     rt_wait(V.f->up, VK_PIPELINE_STAGE_ACCELERATION_STRUCTURE_BUILD_BIT_KHR, VK_ACCESS_ACCELERATION_STRUCTURE_READ_BIT_KHR);
     {
         VkAccelerationStructureDeviceAddressInfoKHR ai = {VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_DEVICE_ADDRESS_INFO_KHR};
@@ -161,7 +165,7 @@ static int rt_world(void) {
     memset(&g, 0, sizeof g);
     g.sType = VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_GEOMETRY_KHR; g.geometryType = VK_GEOMETRY_TYPE_INSTANCES_KHR;
     g.geometry.instances.sType = VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_GEOMETRY_INSTANCES_DATA_KHR; g.geometry.instances.data.deviceAddress = f->inst.at;
-    if (!rt_as(VK_ACCELERATION_STRUCTURE_TYPE_TOP_LEVEL_KHR, 1, &g, &n, &f->as, &f->store, &f->scratch, V.f->cb)) { R.can = 0; return 0; }
+    if (!rt_as(VK_ACCELERATION_STRUCTURE_TYPE_TOP_LEVEL_KHR, 1, &g, &n, RT_CARS + 1, &f->as, &f->store, &f->scratch, V.f->cb)) { R.can = 0; return 0; }
     rt_wait(V.f->cb, VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT, VK_ACCESS_ACCELERATION_STRUCTURE_READ_BIT_KHR);
     ((uint32_t *)f->lights.ptr)[0] = (uint32_t)R.now.nlight; ((uint32_t *)f->lights.ptr)[1] = R.holes;
     memcpy(f->lights.ptr + 16, R.now.light, sizeof(RtLight) * (size_t)R.now.nlight);
@@ -260,5 +264,218 @@ static int rt_light(const PostPush *u) {
     over(R.lit, set, 2, &v);
     pass_end();
     turn(V.f->cb, V.picture.img, COLOR, 0, 1, L_TEX, L_SRC);
+    return 1;
+}
+
+/* ---- the car in the menu ------------------------------------------------------------- */
+/* The game draws it in one go, upside down for the floor (paler) and then as it is, and then what it mirrors, added.
+ * Its corners are on the screen; the menu's camera never moves: 320 dots for one metre at a distance of one, tilted
+ * down by 25 degrees. So the car's shape is known again from them, and nothing else is needed. */
+#define SHOW_TRIS 4096
+typedef struct ShowVertex { float x, y, z, rhw; uint32_t col; float u, v, n[3]; } ShowVertex;
+typedef struct ShowPush { float area[4], floor[4], mid[4]; } ShowPush;
+static const float SHOW_UP[3] = {0.0f, 0.90631f, -0.42262f};
+
+static int show_make(void) {
+    VkDescriptorSetLayoutBinding b = {0, VK_DESCRIPTOR_TYPE_ACCELERATION_STRUCTURE_KHR, 1, VK_SHADER_STAGE_FRAGMENT_BIT, NULL};
+    VkDescriptorSetLayoutCreateInfo li = {VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO};
+    VkPushConstantRange pr = {VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof(ShowPush)};
+    VkPipelineLayoutCreateInfo pi = {VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO};
+    VkShaderModuleCreateInfo mi = {VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO};
+    VkDescriptorPoolSize ps = {VK_DESCRIPTOR_TYPE_ACCELERATION_STRUCTURE_KHR, FRAMES};
+    VkDescriptorPoolCreateInfo di = {VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO};
+    VkDescriptorSetAllocateInfo ai = {VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO};
+    VkDescriptorSetLayout l[2];
+    VkDescriptorPool pool;
+    int i;
+    li.bindingCount = 1; li.pBindings = &b;
+    if (!good(vkCreateDescriptorSetLayout(V.dev, &li, NULL, &R.show_dsl), "ray tracing")) return 0;
+    l[0] = V.dsl; l[1] = R.show_dsl; pi.setLayoutCount = 2; pi.pSetLayouts = l; pi.pushConstantRangeCount = 1; pi.pPushConstantRanges = &pr;
+    if (!good(vkCreatePipelineLayout(V.dev, &pi, NULL, &R.show_pl), "ray tracing")) return 0;
+    mi.codeSize = sizeof spv_show_vert; mi.pCode = spv_show_vert; if (!good(vkCreateShaderModule(V.dev, &mi, NULL, &R.show_vs), "ray tracing")) return 0;
+    mi.codeSize = sizeof spv_show_frag; mi.pCode = spv_show_frag; if (!good(vkCreateShaderModule(V.dev, &mi, NULL, &R.show_fs), "ray tracing")) return 0;
+    di.maxSets = FRAMES; di.poolSizeCount = 1; di.pPoolSizes = &ps;
+    if (!good(vkCreateDescriptorPool(V.dev, &di, NULL, &pool), "ray tracing")) return 0;
+    ai.descriptorPool = pool; ai.descriptorSetCount = 1; ai.pSetLayouts = &R.show_dsl;
+    for (i = 0; i < FRAMES; i++) if (!good(vkAllocateDescriptorSets(V.dev, &ai, &R.show[i].set), "ray tracing")) return 0;
+    for (i = 0; i < 3; i++) {
+        const int32_t what = i;
+        const VkSpecializationMapEntry me = {0, 0, 4};
+        const VkSpecializationInfo sp = {1, &me, 4, &what};
+        VkPipelineShaderStageCreateInfo st[2];
+        const VkVertexInputBindingDescription vb = {0, sizeof(ShowVertex), VK_VERTEX_INPUT_RATE_VERTEX};
+        const VkVertexInputAttributeDescription va[4] = {{0, 0, VK_FORMAT_R32G32B32A32_SFLOAT, 0}, {1, 0, VK_FORMAT_R8G8B8A8_UNORM, offsetof(ShowVertex, col)}, {2, 0, VK_FORMAT_R32G32_SFLOAT, offsetof(ShowVertex, u)}, {3, 0, VK_FORMAT_R32G32B32_SFLOAT, offsetof(ShowVertex, n)}};
+        VkPipelineVertexInputStateCreateInfo vi = {VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO};
+        VkPipelineInputAssemblyStateCreateInfo ia = {VK_STRUCTURE_TYPE_PIPELINE_INPUT_ASSEMBLY_STATE_CREATE_INFO};
+        VkPipelineViewportStateCreateInfo vp = {VK_STRUCTURE_TYPE_PIPELINE_VIEWPORT_STATE_CREATE_INFO};
+        VkPipelineRasterizationStateCreateInfo rs = {VK_STRUCTURE_TYPE_PIPELINE_RASTERIZATION_STATE_CREATE_INFO};
+        VkPipelineMultisampleStateCreateInfo ms = {VK_STRUCTURE_TYPE_PIPELINE_MULTISAMPLE_STATE_CREATE_INFO};
+        VkPipelineDepthStencilStateCreateInfo ds = {VK_STRUCTURE_TYPE_PIPELINE_DEPTH_STENCIL_STATE_CREATE_INFO};
+        VkPipelineColorBlendAttachmentState ba;
+        VkPipelineColorBlendStateCreateInfo bs = {VK_STRUCTURE_TYPE_PIPELINE_COLOR_BLEND_STATE_CREATE_INFO};
+        const VkDynamicState dy[2] = {VK_DYNAMIC_STATE_VIEWPORT, VK_DYNAMIC_STATE_SCISSOR};
+        VkPipelineDynamicStateCreateInfo dn = {VK_STRUCTURE_TYPE_PIPELINE_DYNAMIC_STATE_CREATE_INFO};
+        VkGraphicsPipelineCreateInfo ci = {VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO};
+        memset(st, 0, sizeof st); memset(&ba, 0, sizeof ba);
+        st[0].sType = st[1].sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO;
+        st[0].stage = VK_SHADER_STAGE_VERTEX_BIT; st[0].module = R.show_vs; st[0].pName = "main";
+        st[1].stage = VK_SHADER_STAGE_FRAGMENT_BIT; st[1].module = R.show_fs; st[1].pName = "main"; st[1].pSpecializationInfo = &sp;
+        vi.vertexBindingDescriptionCount = 1; vi.pVertexBindingDescriptions = &vb; vi.vertexAttributeDescriptionCount = 4; vi.pVertexAttributeDescriptions = va;
+        ia.topology = VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST; vp.viewportCount = vp.scissorCount = 1;
+        rs.polygonMode = VK_POLYGON_MODE_FILL; rs.cullMode = VK_CULL_MODE_NONE; rs.lineWidth = 1.0f; ms.rasterizationSamples = VK_SAMPLE_COUNT_1_BIT;
+        ds.depthTestEnable = i ? VK_TRUE : VK_FALSE; ds.depthCompareOp = VK_COMPARE_OP_LESS_OR_EQUAL;
+        ba.blendEnable = VK_TRUE; ba.srcColorBlendFactor = VK_BLEND_FACTOR_ONE; ba.dstColorBlendFactor = VK_BLEND_FACTOR_SRC_ALPHA; ba.srcAlphaBlendFactor = VK_BLEND_FACTOR_ZERO; ba.dstAlphaBlendFactor = VK_BLEND_FACTOR_ONE; ba.colorWriteMask = 7;
+        bs.attachmentCount = 1; bs.pAttachments = &ba; dn.dynamicStateCount = 2; dn.pDynamicStates = dy;
+        ci.stageCount = 2; ci.pStages = st; ci.pVertexInputState = &vi; ci.pInputAssemblyState = &ia; ci.pViewportState = &vp; ci.pRasterizationState = &rs;
+        ci.pMultisampleState = &ms; ci.pDepthStencilState = &ds; ci.pColorBlendState = &bs; ci.pDynamicState = &dn; ci.layout = R.show_pl; ci.renderPass = V.pass[0][0];
+        if (!good(vkCreateGraphicsPipelines(V.dev, VK_NULL_HANDLE, 1, &ci, NULL, &R.show_pipe[i]), "ray tracing")) return 0;
+    }
+    return 1;
+}
+
+static void show_place(const GfxVertex *v, float *p) {
+    const float w = 1.0f / v->rhw;
+    p[0] = (v->x - (float)V.small.w * 0.5f) / ((float)V.small.w * 0.5f) * w; p[1] = -(v->y - (float)V.small.h * 0.5f) / ((float)V.small.w * 0.5f) * w; p[2] = w;
+}
+
+/* the car's triangles of a draw, those of the brightest alpha, with smooth normals: how many corners */
+static uint32_t show_take(const GfxVertex *v, uint32_t n, ShowVertex *o, float (*pos)[3]) {
+    static float fn[SHOW_TRIS][3];
+    static int head[1024], next[SHOW_TRIS * 3];
+    uint32_t i, k, m = 0, most = 0;
+    for (i = 0; i < n; i++) most = SDL_max(most, v[i].color >> 24);
+    for (i = 0; i + 2 < n && m + 3 <= SHOW_TRIS * 3; i += 3) {
+        float a[3], b[3], *f = fn[m / 3], l;
+        if (v[i].color >> 24 != most || !(v[i].rhw > 0) || !(v[i + 1].rhw > 0) || !(v[i + 2].rhw > 0)) continue;
+        for (k = 0; k < 3; k++) {
+            ShowVertex *q = &o[m + k];
+            q->x = v[i + k].x; q->y = v[i + k].y; q->z = v[i + k].z; q->rhw = v[i + k].rhw; q->col = v[i + k].color; q->u = v[i + k].u; q->v = v[i + k].v;
+            show_place(&v[i + k], pos[m + k]);
+        }
+        for (k = 0; k < 3; k++) { a[k] = pos[m + 1][k] - pos[m][k]; b[k] = pos[m + 2][k] - pos[m][k]; }
+        f[0] = a[1] * b[2] - a[2] * b[1]; f[1] = a[2] * b[0] - a[0] * b[2]; f[2] = a[0] * b[1] - a[1] * b[0];
+        l = f[0] * pos[m][0] + f[1] * pos[m][1] + f[2] * pos[m][2];          /* towards the viewer: the game draws only those */
+        if (l > 0) for (k = 0; k < 3; k++) f[k] = -f[k];
+        m += 3;
+    }
+    for (i = 0; i < 1024; i++) head[i] = -1;
+#define CELL(p) (((uint32_t)(int)floorf((p)[0] * 50.0f + 0.5f) * 73856093u ^ (uint32_t)(int)floorf((p)[1] * 50.0f + 0.5f) * 19349663u ^ (uint32_t)(int)floorf((p)[2] * 50.0f + 0.5f) * 83492791u) & 1023)
+    for (i = 0; i < m; i++) { const uint32_t h = CELL(pos[i]); next[i] = head[h]; head[h] = (int)i; }
+    for (i = 0; i < m; i++) {
+        const float *f = fn[i / 3], lf = sqrtf(f[0] * f[0] + f[1] * f[1] + f[2] * f[2]) + 1e-12f;
+        float s[3] = {f[0], f[1], f[2]}, l;
+        int j;
+        for (j = head[CELL(pos[i])]; j >= 0; j = next[j]) {
+            const float *g = fn[j / 3], lg = sqrtf(g[0] * g[0] + g[1] * g[1] + g[2] * g[2]) + 1e-12f;
+            if ((uint32_t)j / 3 == i / 3 || fabsf(pos[i][0] - pos[j][0]) + fabsf(pos[i][1] - pos[j][1]) + fabsf(pos[i][2] - pos[j][2]) > 0.006f || (f[0] * g[0] + f[1] * g[1] + f[2] * g[2]) / (lf * lg) < 0.72f) continue;
+            for (k = 0; k < 3; k++) s[k] += g[k];
+        }
+        l = sqrtf(s[0] * s[0] + s[1] * s[1] + s[2] * s[2]) + 1e-12f;
+        for (k = 0; k < 3; k++) o[i].n[k] = s[k] / l;
+    }
+    return m;
+}
+
+static int show_build(const float (*pos)[3], uint32_t n) {
+    const int k = (int)(V.f - V.fr);
+    VkAccelerationStructureGeometryKHR g;
+    VkAccelerationStructureInstanceKHR x;
+    uint32_t tri = n / 3, one = 1;
+    const int first = !R.show[k].as;
+    if (!R.show[k].inst.buf && (!rt_buf(&R.show[k].inst, sizeof x, VK_BUFFER_USAGE_ACCELERATION_STRUCTURE_BUILD_INPUT_READ_ONLY_BIT_KHR, 1) || !rt_buf(&R.show[k].car.pos, SHOW_TRIS * 36, VK_BUFFER_USAGE_ACCELERATION_STRUCTURE_BUILD_INPUT_READ_ONLY_BIT_KHR, 1))) return 0;
+    memcpy(R.show[k].car.pos.ptr, pos, (size_t)n * 12);
+    memset(&g, 0, sizeof g);
+    g.sType = VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_GEOMETRY_KHR; g.geometryType = VK_GEOMETRY_TYPE_TRIANGLES_KHR; g.flags = VK_GEOMETRY_OPAQUE_BIT_KHR;
+    g.geometry.triangles.sType = VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_GEOMETRY_TRIANGLES_DATA_KHR; g.geometry.triangles.vertexFormat = VK_FORMAT_R32G32B32_SFLOAT; g.geometry.triangles.vertexStride = 12;
+    g.geometry.triangles.maxVertex = SHOW_TRIS * 3 - 1; g.geometry.triangles.vertexData.deviceAddress = R.show[k].car.pos.at; g.geometry.triangles.indexType = VK_INDEX_TYPE_NONE_KHR;
+    if (!rt_as(VK_ACCELERATION_STRUCTURE_TYPE_BOTTOM_LEVEL_KHR, 1, &g, &tri, SHOW_TRIS, &R.show[k].car.as, &R.show[k].car.store, &R.show[k].car.scratch, V.f->cb)) return 0;
+    rt_wait(V.f->cb, VK_PIPELINE_STAGE_ACCELERATION_STRUCTURE_BUILD_BIT_KHR, VK_ACCESS_ACCELERATION_STRUCTURE_READ_BIT_KHR);
+    {
+        VkAccelerationStructureDeviceAddressInfoKHR ai = {VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_DEVICE_ADDRESS_INFO_KHR};
+        ai.accelerationStructure = R.show[k].car.as;
+        memset(&x, 0, sizeof x);
+        x.transform.matrix[0][0] = x.transform.matrix[1][1] = x.transform.matrix[2][2] = 1; x.mask = 0xFF; x.flags = VK_GEOMETRY_INSTANCE_TRIANGLE_FACING_CULL_DISABLE_BIT_KHR;
+        x.accelerationStructureReference = vkGetAccelerationStructureDeviceAddressKHR(V.dev, &ai);
+        memcpy(R.show[k].inst.ptr, &x, sizeof x);
+    }
+    memset(&g, 0, sizeof g);
+    g.sType = VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_GEOMETRY_KHR; g.geometryType = VK_GEOMETRY_TYPE_INSTANCES_KHR;
+    g.geometry.instances.sType = VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_GEOMETRY_INSTANCES_DATA_KHR; g.geometry.instances.data.deviceAddress = R.show[k].inst.at;
+    if (!rt_as(VK_ACCELERATION_STRUCTURE_TYPE_TOP_LEVEL_KHR, 1, &g, &one, 1, &R.show[k].as, &R.show[k].store, &R.show[k].scratch, V.f->cb)) return 0;
+    rt_wait(V.f->cb, VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT, VK_ACCESS_ACCELERATION_STRUCTURE_READ_BIT_KHR);
+    if (first) {
+        VkWriteDescriptorSetAccelerationStructureKHR wa = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET_ACCELERATION_STRUCTURE_KHR};
+        VkWriteDescriptorSet w = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET};
+        wa.accelerationStructureCount = 1; wa.pAccelerationStructures = &R.show[k].as;
+        w.pNext = &wa; w.dstSet = R.show[k].set; w.descriptorCount = 1; w.descriptorType = VK_DESCRIPTOR_TYPE_ACCELERATION_STRUCTURE_KHR;
+        vkUpdateDescriptorSets(V.dev, 1, &w, 0, NULL);
+    }
+    return 1;
+}
+
+static void show_draw(int what, const GfxState *s, Tex *t, const ShowVertex *v, uint32_t n) {
+    ShowPush u;
+    VkDescriptorSet set[2];
+    VkBuffer buf;
+    VkDeviceSize at;
+    int i;
+    memcpy(room((VkDeviceSize)n * sizeof *v, &buf, &at), v, n * sizeof *v);
+    pass_begin();
+    u.area[0] = (float)V.small.w; u.area[1] = (float)V.small.h; u.area[2] = u.area[3] = (float)V.small.w * 0.5f;
+    for (i = 0; i < 3; i++) { u.floor[i] = SHOW_UP[i]; u.mid[i] = R.show_mid[i]; }
+    u.floor[3] = R.show_floor; u.mid[3] = (float)what;
+    if (t) t->used = V.serial; else t = &V.white;
+    set[0] = tex_set(t, s); set[1] = R.show[V.f - V.fr].set;
+    vkCmdBindPipeline(V.f->cb, VK_PIPELINE_BIND_POINT_GRAPHICS, R.show_pipe[what]);
+    vkCmdBindDescriptorSets(V.f->cb, VK_PIPELINE_BIND_POINT_GRAPHICS, R.show_pl, 0, 2, set, 0, NULL);
+    vkCmdBindVertexBuffers(V.f->cb, 0, 1, &buf, &at);
+    vkCmdPushConstants(V.f->cb, R.show_pl, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof u, &u);
+    vkCmdDraw(V.f->cb, n, 1, 0, 0);
+    V.cur_pipe = VK_NULL_HANDLE; V.cur_set = VK_NULL_HANDLE; V.cur_buf = VK_NULL_HANDLE; V.push_ok = 0;
+}
+
+/* a draw of the menu: 1 when it was the car, which is then drawn */
+static int show_car(const GfxState *s, int prim, const GfxVertex *v, uint32_t n, Tex *t) {
+    static ShowVertex car[SHOW_TRIS * 3];
+    static float pos[SHOW_TRIS * 3][3];
+    static GfxVertex part[2][SHOW_TRIS * 3];
+    uint32_t i, k, m, a = 0, b = 0, most = 0, least = 255;
+    if (!R.can || !V.is_small || prim != GFX_TRIS || !s->depth_test || !s->blend || n < 150 || n > SHOW_TRIS * 3) return 0;
+    if (s->blend_fn == GFX_BLEND_ADD ? !R.show_ok || R.show_serial != V.serial : s->blend_fn != GFX_BLEND_ALPHA || n < 600) return 0;
+    for (i = 0; i < n; i++) { most = SDL_max(most, v[i].color >> 24); least = SDL_min(least, v[i].color >> 24); }
+    if (most == least) return 0;         /* no mirror image: another screen, whose camera is not known */
+    for (i = 0; i + 2 < n; i += 3) {     /* the mirror image first */
+        const int c = v[i].color >> 24 == most;
+        memcpy(part[c] + (c ? b : a), v + i, 3 * sizeof *v);
+        if (c) b += 3; else a += 3;
+    }
+    if (s->blend_fn == GFX_BLEND_ADD) {
+        if (a) draw_with(s, prim, part[0], a, t, 0, 0);
+        m = show_take(part[1], b, car, pos);
+        if (m) show_draw(2, s, t, car, m);
+        return 1;
+    }
+    m = show_take(part[1], b, car, pos);
+    if (m < 300) return 0;
+    for (k = 0; k < 3; k++) {
+        float lo = 1e9f, hi = -1e9f;
+        for (i = 0; i < m; i++) { lo = SDL_min(lo, pos[i][k]); hi = SDL_max(hi, pos[i][k]); }
+        R.show_mid[k] = (lo + hi) * 0.5f;
+    }
+    R.show_floor = 1e9f;
+    for (i = 0; i < m; i++) R.show_floor = SDL_min(R.show_floor, pos[i][0] * SHOW_UP[0] + pos[i][1] * SHOW_UP[1] + pos[i][2] * SHOW_UP[2]);
+    if (a) draw_with(s, prim, part[0], a, t, 0, 0);
+    pass_end();
+    R.show_serial = V.serial;
+    if (!(R.show_ok = show_build((const float (*)[3])pos, m))) { R.can = 0; draw_with(s, prim, part[1], b, t, 0, 0); return 1; }
+    {
+        ShowVertex q[6];
+        const float w = (float)V.small.w, h = (float)V.small.h;
+        memset(q, 0, sizeof q);
+        for (i = 0; i < 6; i++) { q[i].x = i == 1 || i == 2 || i == 4 ? w : 0; q[i].y = i == 2 || i == 4 || i == 5 ? h : 0; q[i].rhw = 1; }
+        show_draw(0, s, NULL, q, 6);
+    }
+    draw_with(s, prim, part[1], b, t, 0, 0);
+    show_draw(1, s, t, car, m);
     return 1;
 }

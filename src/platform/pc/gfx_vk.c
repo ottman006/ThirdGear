@@ -1030,6 +1030,7 @@ static void measured(void) {
 void vk_draw(const GfxState *s, int prim, const GfxVertex *v, uint32_t n) {
     Tex *t = s->tex > 0 && s->tex < MAX_TEX && V.tex[s->tex].made ? &V.tex[s->tex] : NULL;
     int lamp = 0;
+    if (R.want && !V.race && show_car(s, prim, v, n, t)) return;
     if (V.race && !V.is_small && (V.glow || V.look || V.shade || V.soft || V.wet || V.rays || V.blur || R.want)) {
         if (V.tested && !s->depth_test) scene_done();
         if (V.rays) find_sun(s, prim, v, n);
@@ -1497,7 +1498,7 @@ static int start(SDL_Window *win, uint32_t less_w, uint32_t less_h, int samples,
     { const uint32_t w = 0xFFFFFFFFu; tex_put(&V.white, 0, 0, 1, 1, &w); }
     target_first(&V.main);
     if (!post_make()) return 0;
-    if (R.can && !(V.can_shade && rt_make())) { rt_log("gfx: ray tracing could not be set up: the game runs without"); R.can = 0; g_fail = VK_SUCCESS; }
+    if (R.can && !(V.can_shade && rt_make() && show_make())) { rt_log("gfx: ray tracing could not be set up: the game runs without"); R.can = 0; g_fail = VK_SUCCESS; }
     V.sx1 = (int)V.W; V.sy1 = (int)V.H;
     if (g_fail < 0) return 0;
     n = V.prop.apiVersion;
