@@ -155,7 +155,7 @@ static int rt_world(void) {
         if (id < 0 || id >= 256 || !R.shape[id].as) continue;
         memset(&x, 0, sizeof x);
         if (k < 0) x.transform.matrix[0][0] = x.transform.matrix[1][1] = x.transform.matrix[2][2] = 1; else memcpy(x.transform.matrix, R.now.car[k].m, 48);
-        x.instanceCustomIndex = (uint32_t)(k + 1); x.mask = 0xFF; x.flags = VK_GEOMETRY_INSTANCE_TRIANGLE_FACING_CULL_DISABLE_BIT_KHR; x.accelerationStructureReference = R.shape[id].at;
+        x.instanceCustomIndex = (uint32_t)(k + 1); x.mask = k < 0 ? 1 : 2; x.flags = VK_GEOMETRY_INSTANCE_TRIANGLE_FACING_CULL_DISABLE_BIT_KHR; x.accelerationStructureReference = R.shape[id].at;
         in[n++] = x;
     }
     memset(&g, 0, sizeof g);
@@ -254,7 +254,7 @@ static int rt_light(const PostPush *u) {
     rt_step(R.light, R.pl, &R.lt[0], set, 2, &v);
     for (i = 0; i < 3; i++) v.sun[i] = V.light[i];
     set[0] = R.lt[0].set; set[1] = V.depth_set;
-    rt_step(R.smooth, V.post_pl, &R.lt[1], set, 2, &v);
+    for (i = 0; i < 3; i++) { v.look = (float)(1 << i); set[0] = R.lt[i & 1].set; rt_step(R.smooth, V.post_pl, &R.lt[!(i & 1)], set, 2, &v); }
     turn(V.f->cb, V.main.depth.img, depth_aspect(), 0, 1, VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL, VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL);
     set[0] = R.lt[1].set; set[1] = V.picture_set;
     over(R.lit, set, 2, &v);

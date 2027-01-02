@@ -273,6 +273,7 @@ void rtscene_now(RtScene *s, void (*mesh)(int id, RtMesh *m)) {
     static char have[1024];
     static int track;
     const uint32_t cam[2] = {LD32(0x5E10B0u), LD32(0x5E10B4u)}, now = LD32(0x7D3684u);
+    const uint32_t players = RAM(cam[1]) ? 2 : 1;
     uint32_t i, k;
     memset(s, 0, sizeof *s);
     if (strcmp(have, rt_track_file)) {
@@ -294,7 +295,8 @@ void rtscene_now(RtScene *s, void (*mesh)(int id, RtMesh *m)) {
     for (k = 0; k < 16; k++) {           /* the cars, near ones first would be better: the lights run out */
         const uint32_t c = LD32(0x5EFAC8u + 4u * k), model = RAM(c) ? LD32(c + 0x8A4u) : 0;
         float m[12], d[2] = {0, 0};
-        uint32_t h, j, n;
+        float lamp[2][3];
+        uint32_t h, j, n, nlamp = 0;
         int id = -1;
         if (!RAM(c)) break;
         if (!RAM(model) || LD32(model + 0xF8u) > 64u || s->ncar >= RT_CARS) continue;
@@ -324,12 +326,8 @@ void rtscene_now(RtScene *s, void (*mesh)(int id, RtMesh *m)) {
             RtLight *l;
             for (j = 0; j < 3; j++) at[j] = LDF32(model + 0x38u + 12u * i + 4u * j);
             if (nm[0] == 'H' && on) {
-                const float b = on == 2 ? 1.5f : 1.0f;
-                at[2] += 0.10f;
-                if ((l = light(s, m, at, b, b * 0.94f, b * 0.80f, on == 2 ? 130.0f : 95.0f)) != NULL) {
-                    l->spot = 1; l->wide = 0.915f;
-                    for (j = 0; j < 3; j++) l->dir[j] = m[4 * j + 2] - m[4 * j + 1] * 0.012f;        /* ahead, and a little down */
-                }
+                for (j = 0; j < 3; j++) { lamp[nlamp > 0][j] = at[j]; }
+                nlamp++;
             } else if (nm[0] == 'S' && LD8(c + 0x200u) & 0x20 && LD32(c + 0x734u)) {
                 const uint32_t rgb = LD32(c + (nm[2] == 'L' ? 0x7A4u : 0x7A8u));
                 float f = (float)(now & 31u) / 16.0f, v[3];          /* as the game has its bulbs: one grows as the other fades */
@@ -337,7 +335,29 @@ void rtscene_now(RtScene *s, void (*mesh)(int id, RtMesh *m)) {
                 if (nm[2] != 'L') f = 1.0f - f;
                 for (j = 0; j < 3; j++) { v[j] = (float)(rgb >> (16 - 8 * j) & 255) / 255.0f; v[j] = v[j] * v[j] * v[j]; }        /* the bulbs are pale, their light is not */
                 at[1] += 0.12f;
-                if (f > 0.03f) light(s, m, at, v[0] * f * 3.0f, v[1] * f * 3.0f, v[2] * f * 3.0f, 60.0f);
+                if (f > 0.03f && (l = light(s, m, at, v[0] * f * 3.0f, v[1] * f * 3.0f, v[2] * f * 3.0f, 60.0f)) != NULL) l->size = 0.25f;
+            }
+        }
+        if (nlamp) {                     /* both headlights as one, which is two lamps wide */
+            const uint32_t high = LD32(c + 0x660u) == 2;
+            float mid[3], b = high ? 1.15f : 1.0f, ahead = 0;
+            RtLight *l;
+            for (j = 0; j < 3; j++) mid[j] = nlamp > 1 ? (lamp[0][j] + lamp[1][j]) * 0.5f : lamp[0][j];
+            mid[2] += 0.10f;
+            if (k >= players) {          /* others: theirs should not take over, least of all from behind, where their shadows would be all there is to see */
+                for (j = 0; j < 2; j++) if (RAM(cam[j])) {
+                    float q = 0;
+                    for (i = 0; i < 3; i++) q += (m[4 * i + 3] - LDF32(cam[j] + 0x14u + 4u * i)) * LDF32(cam[j] + 0x44u + 4u * i);
+                    q = (q - 2.0f) / 14.0f; if (q > ahead) ahead = q;
+                }
+                b *= 0.07f + 0.48f * (ahead > 1.0f ? 1.0f : ahead);
+            }
+            if ((l = light(s, m, mid, b, b * 0.95f, b * 0.84f, high ? 110.0f : 90.0f)) != NULL) {
+                l->spot = 1; l->wide = 0.89f; l->size = 0.12f;
+                for (j = 0; j < 3; j++) {
+                    l->dir[j] = m[4 * j + 2] - m[4 * j + 1] * 0.025f;        /* ahead, and a little down */
+                    if (nlamp > 1) l->side[j] = m[4 * j] * (lamp[1][0] - lamp[0][0]) * 0.5f;
+                }
             }
         }
     }

@@ -15,7 +15,7 @@ typedef struct RtMesh {
     uint32_t *mask;                      /* 128 words each */
 } RtMesh;
 
-typedef struct RtLight { float pos[3], range, color[3], spot, dir[3], wide; } RtLight;      /* spot 0: all around; else light within the cosine wide */
+typedef struct RtLight { float pos[3], range, color[3], spot, dir[3], wide, side[3], size; } RtLight;      /* spot 0: all around; else light within the cosine wide. side: from the middle to each of two lamps; size: how large each is */
 
 typedef struct RtScene {
     int track;                           /* changes when the track does; 0: none */
