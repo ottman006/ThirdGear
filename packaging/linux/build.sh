@@ -58,7 +58,7 @@ rm -f "$K"/translate/_internal/stops-python-without-memory.so
 (cat "$K/flags.txt" "$K"/x86/* "$K"/inc/* src/runtime/gamelib.h; cat tools/lifter/analysis.py tools/lifter/emit.py tools/lifter/lift.py tools/lifter/preserve.py) | sha256sum | cut -c1-32 > "$K/id.txt"
 cp launcher-linux/assets/* "$A/usr/share/thirdgear/"
 cp LICENSE THIRD_PARTY_NOTICES.md docs/release/README-Linux.txt CHANGELOG-Linux.txt "$A/usr/share/doc/thirdgear/"; cp -r "$H/licenses" "$A/usr/share/doc/thirdgear/"
-cp "$H/AppRun" "$H/thirdgear.desktop" "$A/"; chmod +x "$A/AppRun"
+cp "$H/AppRun" "$H/thirdgear.desktop" recomplauncher.json "$A/"; chmod +x "$A/AppRun"
 rsvg-convert -w 256 "$H/thirdgear.svg" -o "$A/thirdgear.png"; cp "$A/thirdgear.png" "$A/usr/share/icons/hicolor/256x256/apps/"; cp "$H/thirdgear.svg" "$A/usr/share/icons/hicolor/scalable/apps/"
 ln -sf thirdgear.png "$A/.DirIcon"
 get https://github.com/AppImage/appimagetool/releases/download/1.9.1/appimagetool-x86_64.AppImage "$D/appimagetool-1.9.1" ed4ce84f0d9caff66f50bcca6ff6f35aae54ce8135408b3fa33abfc3cb384eb0
