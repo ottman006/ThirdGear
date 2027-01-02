@@ -25,6 +25,8 @@ void vk_effects(const VkFx *f);
 typedef struct VkView { float right[4], up[4], front[4], speed; int rain; } VkView;
 void vk_view(const VkView v[2]);
 /* ray tracing (gfx_rt.h): wanted, before vk_start; whether the card does it; what there is, from rtscene.h */
+/* sharp menus: before vk_start */
+void vk_sharp_menus(int on);
 void vk_rt_want(int on);
 int vk_rt_on(void);
 void vk_rt_mesh(int id, RtMesh *m);

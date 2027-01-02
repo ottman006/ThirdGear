@@ -53,7 +53,7 @@
     X(InvalidateMappedMemoryRanges) X(CreateImage) X(DestroyImage) X(GetImageMemoryRequirements) X(BindImageMemory) X(CreateImageView) X(DestroyImageView) \
     X(CreateBuffer) X(DestroyBuffer) X(GetBufferMemoryRequirements) X(BindBufferMemory) X(CreateSampler) X(CreateRenderPass) \
     X(CreateFramebuffer) X(DestroyFramebuffer) X(CreateShaderModule) X(DestroyShaderModule) X(CreateDescriptorSetLayout) X(CreatePipelineLayout) \
-    X(CreateDescriptorPool) X(AllocateDescriptorSets) X(FreeDescriptorSets) X(UpdateDescriptorSets) X(CreateGraphicsPipelines) \
+    X(CreateDescriptorPool) X(ResetDescriptorPool) X(AllocateDescriptorSets) X(FreeDescriptorSets) X(UpdateDescriptorSets) X(CreateGraphicsPipelines) \
     X(CreateCommandPool) X(ResetCommandPool) X(AllocateCommandBuffers) X(BeginCommandBuffer) X(EndCommandBuffer) X(CreateFence) \
     X(WaitForFences) X(ResetFences) X(CreateSemaphore) X(DestroySemaphore) X(CmdPipelineBarrier) X(CmdCopyBufferToImage) X(CmdCopyImageToBuffer) \
     X(CmdBlitImage) X(CmdResolveImage) X(CmdClearColorImage) X(CmdClearAttachments) X(CmdBeginRenderPass) X(CmdEndRenderPass) X(CmdBindPipeline) \
@@ -134,6 +134,9 @@ static struct {
     Tex screen;                          /* what the processor writes to the surface goes through this */
     Tex white;
     int is_small, dx, dy, dw, dh;
+    /* sharp menus: main has the small surface at full size, with the 3D parts drawn there again */
+    int large, sharp, menu_fresh, menu_2d, menu_open, menu_depth;     /* wanted; main has this frame; small changed since main had it; since small_was had it; its depth was cleared */
+    Image small_was; VkDescriptorSet menu_set[2]; VkDescriptorPool menu_pool; int nmenu; VkPipeline menu_pipe; VkShaderModule menu_fs;
     Tex tex[MAX_TEX];
     /* recording */
     Frame fr[FRAMES], *f;
@@ -484,7 +487,7 @@ static int target_make(Target *t, uint32_t w, uint32_t h, int main) {
     VkFramebufferCreateInfo fi = {VK_STRUCTURE_TYPE_FRAMEBUFFER_CREATE_INFO};
     VkImageView v[2];
     memset(t, 0, sizeof *t);
-    if (!image_make(&t->color, w, h, 1, main ? V.fmt : COLOR_FMT, s, VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT, COLOR)) return 0;
+    if (!image_make(&t->color, w, h, 1, main ? V.fmt : COLOR_FMT, s, VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT | (main ? 0 : VK_IMAGE_USAGE_SAMPLED_BIT), COLOR)) return 0;
     if (!image_make(&t->depth, w, h, 1, V.depth_fmt, s, VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT | (main && V.can_shade ? VK_IMAGE_USAGE_SAMPLED_BIT : 0), VK_IMAGE_ASPECT_DEPTH_BIT)) { image_kill(&t->color); return 0; }
     v[0] = t->color.view; v[1] = t->depth.view;
     fi.renderPass = V.pass[main][0]; fi.attachmentCount = 2; fi.pAttachments = v; fi.width = w; fi.height = h; fi.layers = 1;
@@ -818,6 +821,13 @@ static int post_make(void) {
     {
         const VkShaderModule fs[9] = {V.glow_fs, V.glow_fs, V.glow_fs, V.shade_fs, V.smooth_fs, V.wet_fs, V.smear_fs, V.rays_fs, V.rays_fs};
         for (i = 0; i < 9; i++) { const int add = i == 2 || i == 8; if (!post_pipe(&V.glow_pipe[i], fs[i], i < 3 ? i : 0, 0, 0, V.glow_pass[add], VK_SAMPLE_COUNT_1_BIT, add, 0)) return 0; }
+        if (V.sharp) {
+            const VkDescriptorPoolSize ms = {VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 256};
+            VkDescriptorPoolCreateInfo md = {VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO};
+            md.maxSets = 256; md.poolSizeCount = 1; md.pPoolSizes = &ms;
+            mi.codeSize = sizeof spv_menu_frag; mi.pCode = spv_menu_frag; if (!good(vkCreateShaderModule(V.dev, &mi, NULL, &V.menu_fs), "effects")) return 0;
+            if (!good(vkCreateDescriptorPool(V.dev, &md, NULL, &V.menu_pool), "effects") || !post_pipe(&V.menu_pipe, V.menu_fs, 0, 0, 0, V.pass[1][0], V.samples, 0, 1)) return 0;
+        }
         if (!post_pipe(&V.wet_pipe, V.smear_fs, 1, 0, 0, V.pass[1][0], V.samples, 2, 1)) return 0;
     }
     dpi.maxSets = GLOWS + 6; dpi.poolSizeCount = 1; dpi.pPoolSizes = &ps;
@@ -890,6 +900,96 @@ static void smoke_draw(void) {
     V.sx0 = sx0; V.sy0 = sy0; V.sx1 = sx1; V.sy1 = sy1;
     set_scissor();
 }
+
+static void blit(const Image *src, VkImage dst, int x, int y, int w, int h);
+/* ---- sharp menus -------------------------------------------------------------------- */
+/* The game's menus are drawn into small (640x480) as ever, so nothing of them changes, and are then made large in one
+ * go (menu.frag). What stands in space in them, the cars, is drawn a second time, into main at the screen's size, over
+ * what small held before it; what small gets after it (lists, the pointer) is found by comparing with small_was. */
+static int menu_images(void) {
+    if (!V.sharp) return 0;
+    if (V.nmenu >= 128) { vkDeviceWaitIdle(V.dev); vkResetDescriptorPool(V.dev, V.menu_pool, 0); V.nmenu = 0; }
+    if (!image_make(&V.small_was, V.small.w, V.small.h, 1, COLOR_FMT, VK_SAMPLE_COUNT_1_BIT, VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_SAMPLED_BIT, COLOR)
+        || !post_set(V.menu_pool, &V.menu_set[0], V.small.color.view, 0) || !post_set(V.menu_pool, &V.menu_set[1], V.small_was.view, 0)) { V.sharp = 0; return 0; }
+    V.nmenu++;
+    turn(V.f->cb, V.small_was.img, COLOR, 0, 1, L_NEW, L_TEX);
+    return 1;
+}
+/* drawing goes to main (1) or to small again (0) */
+static void menu_to(int large) {
+    static int was[4];
+    pass_end();
+    if (large) {
+        const float kx = (float)V.dw / (float)V.small.w, ky = (float)V.dh / (float)V.small.h;
+        was[0] = V.sx0; was[1] = V.sy0; was[2] = V.sx1; was[3] = V.sy1;
+        V.sx0 = V.dx + (int)SDL_floorf((float)was[0] * kx); V.sy0 = V.dy + (int)SDL_floorf((float)was[1] * ky);
+        V.sx1 = V.dx + (int)SDL_ceilf((float)was[2] * kx); V.sy1 = V.dy + (int)SDL_ceilf((float)was[3] * ky);
+    } else { V.sx0 = was[0]; V.sy0 = was[1]; V.sx1 = was[2]; V.sy1 = was[3]; }
+    V.is_small = !large; V.large = large;
+}
+/* small made large into main; keep: only what has changed since small_was */
+static void menu_enlarge(int keep) {
+    const int x0 = SDL_clamp(V.dx, 0, (int)V.W), y0 = SDL_clamp(V.dy, 0, (int)V.H);
+    const VkRect2D sc = {{x0, y0}, {(uint32_t)(SDL_clamp(V.dx + V.dw, x0, (int)V.W) - x0), (uint32_t)(SDL_clamp(V.dy + V.dh, y0, (int)V.H) - y0)}};
+    const VkViewport vp = {(float)V.dx, (float)V.dy, (float)V.dw, (float)V.dh, 0, 1}, whole = {0, 0, (float)V.W, (float)V.H, 0, 1};
+    PostPush u;
+    pass_end();
+    turn(V.f->cb, V.small.color.img, COLOR, 0, 1, L_ATT, L_TEX);
+    menu_to(1);
+    memset(&u, 0, sizeof u); u.tx = (float)V.small.w; u.ty = (float)V.small.h; u.amount = (float)keep;
+    if (!keep) { V.pend = 3; V.pend_color[0] = V.pend_color[1] = V.pend_color[2] = 0; V.pend_color[3] = 1; }
+    else if (V.menu_depth) V.pend = 2;
+    V.menu_depth = 0;
+    pass_begin();
+    vkCmdBindPipeline(V.f->cb, VK_PIPELINE_BIND_POINT_GRAPHICS, V.menu_pipe);
+    vkCmdSetViewport(V.f->cb, 0, 1, &vp); vkCmdSetScissor(V.f->cb, 0, 1, &sc);
+    vkCmdBindDescriptorSets(V.f->cb, VK_PIPELINE_BIND_POINT_GRAPHICS, V.post_pl, 0, 2, V.menu_set, 0, NULL);
+    vkCmdPushConstants(V.f->cb, V.post_pl, VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof u, &u);
+    vkCmdDraw(V.f->cb, 3, 1, 0, 0);
+    vkCmdSetViewport(V.f->cb, 0, 1, &whole);
+    V.cur_pipe = VK_NULL_HANDLE; V.cur_set = VK_NULL_HANDLE; V.cur_buf = VK_NULL_HANDLE; V.push_ok = 0;
+    menu_to(0);
+    turn(V.f->cb, V.small.color.img, COLOR, 0, 1, L_TEX, L_ATT);
+    V.menu_2d = 0;
+}
+/* something that stands in space: the game's flat pictures have no depth test. The flares of a car's lights have none
+ * either, but come straight after it and are added. */
+static int menu_solid(const GfxState *s, int prim, uint32_t n) {
+    return prim == GFX_TRIS && n && V.small_was.w && (s->depth_test || (V.menu_open && s->blend && s->blend_fn == GFX_BLEND_ADD));
+}
+static void menu_begin(void) {
+    if (!V.menu_fresh) menu_enlarge(0);
+    else if (V.menu_2d || V.menu_depth) menu_enlarge(1);
+    V.menu_fresh = V.menu_open = 1;
+}
+/* small is about to change in another way */
+static void menu_flat(void) {
+    if (V.menu_open) {
+        pass_end();
+        turn(V.f->cb, V.small.color.img, COLOR, 0, 1, L_ATT, L_SRC);
+        turn(V.f->cb, V.small_was.img, COLOR, 0, 1, L_NEW, L_DST);
+        blit(&V.small.color, V.small_was.img, 0, 0, (int)V.small.w, (int)V.small.h);
+        turn(V.f->cb, V.small_was.img, COLOR, 0, 1, L_DST, L_TEX);
+        turn(V.f->cb, V.small.color.img, COLOR, 0, 1, L_SRC, L_ATT);
+        V.menu_open = 0;
+    }
+    V.menu_2d = 1;
+}
+static void menu_done(void) {
+    if (V.menu_2d && V.small_was.w) menu_enlarge(V.menu_fresh);
+    V.menu_fresh = V.menu_open = 0; V.menu_2d = 0;
+}
+/* corners of small's, drawn in main when that is what is drawn to */
+static const GfxVertex *menu_large(const GfxVertex *v, uint32_t n) {
+    static GfxVertex *b; static uint32_t room_for;
+    const float kx = (float)V.dw / (float)V.small.w, ky = (float)V.dh / (float)V.small.h;
+    uint32_t i;
+    if (!V.large) return v;
+    if (n > room_for) { room_for = n * 2; b = (GfxVertex *)realloc(b, room_for * sizeof *b); if (!b) rt_fatal(NULL, "out of memory"); }
+    for (i = 0; i < n; i++) { b[i] = v[i]; b[i].x = (float)V.dx + v[i].x * kx; b[i].y = (float)V.dy + v[i].y * ky; }
+    return b;
+}
+static void draw_to(const GfxState *s, int prim, const GfxVertex *v, uint32_t n, Tex *t) { draw_with(s, prim, menu_large(v, n), n, t, 0, 0); }
 
 #include "gfx_rt.h"
 
@@ -1030,6 +1130,17 @@ static void measured(void) {
 void vk_draw(const GfxState *s, int prim, const GfxVertex *v, uint32_t n) {
     Tex *t = s->tex > 0 && s->tex < MAX_TEX && V.tex[s->tex].made ? &V.tex[s->tex] : NULL;
     int lamp = 0;
+    if (V.is_small && V.sharp) {
+        const int solid = menu_solid(s, prim, n);
+        if (solid) menu_begin(); else menu_flat();
+        if (!(R.want && !V.race && show_car(s, prim, v, n, t))) draw_with(s, prim, v, n, t, 0, 0);
+        if (solid) {                     /* and again, at the size of the screen */
+            menu_to(1);
+            if (!(R.want && !V.race && show_car(s, prim, v, n, t))) draw_to(s, prim, v, n, t);
+            menu_to(0);
+        }
+        return;
+    }
     if (R.want && !V.race && show_car(s, prim, v, n, t)) return;
     if (V.race && !V.is_small && (V.glow || V.look || V.shade || V.soft || V.wet || V.rays || V.blur || R.want)) {
         if (V.tested && !s->depth_test) scene_done();
@@ -1066,6 +1177,7 @@ void vk_clear(int x0, int y0, int x1, int y1, uint32_t color, int clear_color, i
     x0 = SDL_clamp(x0, 0, (int)t->w); y0 = SDL_clamp(y0, 0, (int)t->h); x1 = SDL_clamp(x1, 0, (int)t->w); y1 = SDL_clamp(y1, 0, (int)t->h);
     if (x1 <= x0 || y1 <= y0 || !(clear_color || clear_depth)) return;
     if (V.tested) scene_done();          /* the next view of a split screen starts */
+    if (V.is_small && V.sharp) { if (clear_color) menu_flat(); if (clear_depth) V.menu_depth = 1; }
     c[0] = ((color >> 16) & 255) / 255.0f; c[1] = ((color >> 8) & 255) / 255.0f; c[2] = (color & 255) / 255.0f; c[3] = V.glow && V.race ? 0 : 1;
     if (!V.in_pass && !x0 && !y0 && x1 == (int)t->w && y1 == (int)t->h) {       /* the whole surface before anything is drawn: the pass starts with it, which GPUs do fastest */
         if (clear_color) { memcpy(V.pend_color, c, sizeof c); V.pend |= 1; }
@@ -1088,12 +1200,13 @@ void vk_clear(int x0, int y0, int x1, int y1, uint32_t color, int clear_color, i
 
 void vk_target(uint32_t w, uint32_t h, int dx, int dy, int dw, int dh) {
     pass_end();
-    V.is_small = w != 0;
+    V.is_small = w != 0; V.menu_fresh = 0; V.menu_2d = 1; V.menu_open = 0;
     if (w) {
         if (V.small.w != w || V.small.h != h) {
-            if (V.small.w) { Junk *j = junk(); j->im = V.small.color; j->fb[0] = V.small.fb; j = junk(); j->im = V.small.depth; }
+            if (V.small.w) { Junk *j = junk(); j->im = V.small.color; j->fb[0] = V.small.fb; j = junk(); j->im = V.small.depth; if (V.small_was.w) { j = junk(); j->im = V.small_was; memset(&V.small_was, 0, sizeof V.small_was); } }
             if (!target_make(&V.small, w, h, 0)) rt_fatal(NULL, "Vulkan: there is no memory left for the picture.");
             target_first(&V.small);
+            menu_images();
         }
         V.dx = dx; V.dy = dy; V.dw = dw; V.dh = dh;
     }
@@ -1107,6 +1220,7 @@ void vk_write_rows(const uint32_t *argb, uint32_t y0, uint32_t y1, uint32_t widt
     int i, sx0 = V.sx0, sy0 = V.sy0, sx1 = V.sx1, sy1 = V.sy1;
     float w = (float)t->w, a = (float)y0, b = (float)y1, u = (float)t->w / (float)V.screen.im.w, va = a / (float)V.screen.im.h, vb = b / (float)V.screen.im.h;
     if (width > V.screen.im.w || y1 > V.screen.im.h) return;
+    if (V.is_small && V.sharp) menu_flat();
     tex_put(&V.screen, 0, y0, width, y1 - y0, argb);
     memset(q, 0, sizeof q); memset(&s, 0, sizeof s);
     q[0].y = a; q[0].v = va; q[1].x = w; q[1].y = a; q[1].u = u; q[1].v = va; q[2].x = w; q[2].y = b; q[2].u = u; q[2].v = vb;
@@ -1118,7 +1232,6 @@ void vk_write_rows(const uint32_t *argb, uint32_t y0, uint32_t y1, uint32_t widt
     vk_viewport(sx0, sy0, sx1, sy1);
 }
 
-static void blit(const Image *src, VkImage dst, int x, int y, int w, int h);
 
 /* ---- reading ------------------------------------------------------------------------ */
 /* main's samples averaged into picture, which is left ready to be copied from */
@@ -1282,7 +1395,8 @@ void vk_present(int vsync, int r[4], const VkHooks *hk) {
     memset(V.light_sum, 0, sizeof V.light_sum); V.light_n = 0;
     memset(V.ground, 0, sizeof V.ground); V.ground_n = 0; V.light_now = 0; V.nview = 0; V.sun_seen = 0;
     pass_end();
-    if (V.is_small) {                    /* the mode-sized surface, scaled into the display one */
+    if (V.is_small && V.sharp) menu_done();
+    if (V.is_small && !V.sharp) {        /* the mode-sized surface, scaled into the display one */
         int x0 = SDL_clamp(V.dx, 0, (int)V.W), y0 = SDL_clamp(V.dy, 0, (int)V.H), x1 = SDL_clamp(V.dx + V.dw, x0, (int)V.W), y1 = SDL_clamp(V.dy + V.dh, y0, (int)V.H);
         V.out = &V.picture;
         turn(V.f->cb, V.small.color.img, COLOR, 0, 1, L_ATT, L_SRC);
@@ -1508,6 +1622,7 @@ static int start(SDL_Window *win, uint32_t less_w, uint32_t less_h, int samples,
     return 1;
 }
 
+void vk_sharp_menus(int on) { V.sharp = on; }
 void vk_rt_want(int on) { R.want = on; }
 int vk_rt_on(void) { return R.want && R.can; }
 

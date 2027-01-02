@@ -1,4 +1,4 @@
-ThirdGear 2.0
+ThirdGear 1.9
 A native Linux port for your own copy of Need for Speed III: Hot Pursuit.
 Unofficial. Not affiliated with EA. Free.
 
@@ -22,6 +22,8 @@ LAUNCHER
   shading, smooth Fog and headlights, Wet roads, Sun rays, Speed blur and Ray tracing need
   Vulkan; Ray tracing also a graphics card that can do it. If the
   game does not show with Vulkan, choose OpenGL again.
+  Sharp menus draws the cars in the menus at your screen's resolution and makes text and buttons
+  crisp. Everything stays the same size. It works with both engines.
   Supersampling is very heavy on the graphics card: 1.5x is about twice the work, 2x four times.
   If the game slows down, turn it off first.
   Texture packs: a pack is a folder in "ThirdGear Data/Textures". Choose it on the Texture packs

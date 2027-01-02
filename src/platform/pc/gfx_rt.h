@@ -24,7 +24,7 @@ static struct {
     RtScene now;
     /* the car in the menu */
     struct { RtShape car; VkAccelerationStructureKHR as; RtBuf store, scratch, inst; VkDescriptorSet set; } show[FRAMES];
-    VkDescriptorSetLayout show_dsl; VkPipelineLayout show_pl; VkShaderModule show_vs, show_fs; VkPipeline show_pipe[3];
+    VkDescriptorSetLayout show_dsl; VkPipelineLayout show_pl; VkShaderModule show_vs, show_fs; VkPipeline show_pipe[2][3];
     uint64_t show_serial; float show_mid[3], show_floor; int show_ok;
 } R;
 
@@ -287,7 +287,7 @@ static int show_make(void) {
     VkDescriptorSetAllocateInfo ai = {VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO};
     VkDescriptorSetLayout l[2];
     VkDescriptorPool pool;
-    int i;
+    int i, large;
     li.bindingCount = 1; li.pBindings = &b;
     if (!good(vkCreateDescriptorSetLayout(V.dev, &li, NULL, &R.show_dsl), "ray tracing")) return 0;
     l[0] = V.dsl; l[1] = R.show_dsl; pi.setLayoutCount = 2; pi.pSetLayouts = l; pi.pushConstantRangeCount = 1; pi.pPushConstantRanges = &pr;
@@ -298,7 +298,7 @@ static int show_make(void) {
     if (!good(vkCreateDescriptorPool(V.dev, &di, NULL, &pool), "ray tracing")) return 0;
     ai.descriptorPool = pool; ai.descriptorSetCount = 1; ai.pSetLayouts = &R.show_dsl;
     for (i = 0; i < FRAMES; i++) if (!good(vkAllocateDescriptorSets(V.dev, &ai, &R.show[i].set), "ray tracing")) return 0;
-    for (i = 0; i < 3; i++) {
+    for (large = 0; large < 2; large++) for (i = 0; i < 3; i++) {
         const int32_t what = i;
         const VkSpecializationMapEntry me = {0, 0, 4};
         const VkSpecializationInfo sp = {1, &me, 4, &what};
@@ -322,13 +322,13 @@ static int show_make(void) {
         st[1].stage = VK_SHADER_STAGE_FRAGMENT_BIT; st[1].module = R.show_fs; st[1].pName = "main"; st[1].pSpecializationInfo = &sp;
         vi.vertexBindingDescriptionCount = 1; vi.pVertexBindingDescriptions = &vb; vi.vertexAttributeDescriptionCount = 4; vi.pVertexAttributeDescriptions = va;
         ia.topology = VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST; vp.viewportCount = vp.scissorCount = 1;
-        rs.polygonMode = VK_POLYGON_MODE_FILL; rs.cullMode = VK_CULL_MODE_NONE; rs.lineWidth = 1.0f; ms.rasterizationSamples = VK_SAMPLE_COUNT_1_BIT;
+        rs.polygonMode = VK_POLYGON_MODE_FILL; rs.cullMode = VK_CULL_MODE_NONE; rs.lineWidth = 1.0f; ms.rasterizationSamples = large ? V.samples : VK_SAMPLE_COUNT_1_BIT;
         ds.depthTestEnable = i ? VK_TRUE : VK_FALSE; ds.depthCompareOp = VK_COMPARE_OP_LESS_OR_EQUAL;
         ba.blendEnable = VK_TRUE; ba.srcColorBlendFactor = VK_BLEND_FACTOR_ONE; ba.dstColorBlendFactor = VK_BLEND_FACTOR_SRC_ALPHA; ba.srcAlphaBlendFactor = VK_BLEND_FACTOR_ZERO; ba.dstAlphaBlendFactor = VK_BLEND_FACTOR_ONE; ba.colorWriteMask = 7;
         bs.attachmentCount = 1; bs.pAttachments = &ba; dn.dynamicStateCount = 2; dn.pDynamicStates = dy;
         ci.stageCount = 2; ci.pStages = st; ci.pVertexInputState = &vi; ci.pInputAssemblyState = &ia; ci.pViewportState = &vp; ci.pRasterizationState = &rs;
-        ci.pMultisampleState = &ms; ci.pDepthStencilState = &ds; ci.pColorBlendState = &bs; ci.pDynamicState = &dn; ci.layout = R.show_pl; ci.renderPass = V.pass[0][0];
-        if (!good(vkCreateGraphicsPipelines(V.dev, VK_NULL_HANDLE, 1, &ci, NULL, &R.show_pipe[i]), "ray tracing")) return 0;
+        ci.pMultisampleState = &ms; ci.pDepthStencilState = &ds; ci.pColorBlendState = &bs; ci.pDynamicState = &dn; ci.layout = R.show_pl; ci.renderPass = V.pass[large][0];
+        if (!good(vkCreateGraphicsPipelines(V.dev, VK_NULL_HANDLE, 1, &ci, NULL, &R.show_pipe[large][i]), "ray tracing")) return 0;
     }
     return 1;
 }
@@ -419,14 +419,19 @@ static void show_draw(int what, const GfxState *s, Tex *t, const ShowVertex *v, 
     VkBuffer buf;
     VkDeviceSize at;
     int i;
-    memcpy(room((VkDeviceSize)n * sizeof *v, &buf, &at), v, n * sizeof *v);
+    ShowVertex *to;
+    const float kx = V.large ? (float)V.dw / (float)V.small.w : 1.0f, ky = V.large ? (float)V.dh / (float)V.small.h : 1.0f;
+    to = (ShowVertex *)room((VkDeviceSize)n * sizeof *v, &buf, &at);
+    memcpy(to, v, n * sizeof *v);
+    if (V.large) for (i = 0; i < (int)n; i++) { to[i].x = (float)V.dx + v[i].x * kx; to[i].y = (float)V.dy + v[i].y * ky; }
     pass_begin();
     u.area[0] = (float)V.small.w; u.area[1] = (float)V.small.h; u.area[2] = u.area[3] = (float)V.small.w * 0.5f;
+    if (V.large) { u.area[0] = (float)V.W; u.area[1] = (float)V.H; u.area[3] = (float)V.dw * 0.5f; u.area[2] = (float)V.dx + u.area[3]; }     /* it is in the middle from top to bottom */
     for (i = 0; i < 3; i++) { u.floor[i] = SHOW_UP[i]; u.mid[i] = R.show_mid[i]; }
     u.floor[3] = R.show_floor; u.mid[3] = (float)what;
     if (t) t->used = V.serial; else t = &V.white;
     set[0] = tex_set(t, s); set[1] = R.show[V.f - V.fr].set;
-    vkCmdBindPipeline(V.f->cb, VK_PIPELINE_BIND_POINT_GRAPHICS, R.show_pipe[what]);
+    vkCmdBindPipeline(V.f->cb, VK_PIPELINE_BIND_POINT_GRAPHICS, R.show_pipe[V.large][what]);
     vkCmdBindDescriptorSets(V.f->cb, VK_PIPELINE_BIND_POINT_GRAPHICS, R.show_pl, 0, 2, set, 0, NULL);
     vkCmdBindVertexBuffers(V.f->cb, 0, 1, &buf, &at);
     vkCmdPushConstants(V.f->cb, R.show_pl, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof u, &u);
@@ -440,7 +445,7 @@ static int show_car(const GfxState *s, int prim, const GfxVertex *v, uint32_t n,
     static float pos[SHOW_TRIS * 3][3];
     static GfxVertex part[2][SHOW_TRIS * 3];
     uint32_t i, k, m, a = 0, b = 0, most = 0, least = 255;
-    if (!R.can || !V.is_small || prim != GFX_TRIS || !s->depth_test || !s->blend || n < 150 || n > SHOW_TRIS * 3) return 0;
+    if (!R.can || !(V.is_small || V.large) || prim != GFX_TRIS || !s->depth_test || !s->blend || n < 150 || n > SHOW_TRIS * 3) return 0;
     if (s->blend_fn == GFX_BLEND_ADD ? !R.show_ok || R.show_serial != V.serial : s->blend_fn != GFX_BLEND_ALPHA || n < 600) return 0;
     for (i = 0; i < n; i++) { most = SDL_max(most, v[i].color >> 24); least = SDL_min(least, v[i].color >> 24); }
     if (most == least) return 0;         /* no mirror image: another screen, whose camera is not known */
@@ -450,7 +455,7 @@ static int show_car(const GfxState *s, int prim, const GfxVertex *v, uint32_t n,
         if (c) b += 3; else a += 3;
     }
     if (s->blend_fn == GFX_BLEND_ADD) {
-        if (a) draw_with(s, prim, part[0], a, t, 0, 0);
+        if (a) draw_to(s, prim, part[0], a, t);
         m = show_take(part[1], b, car, pos);
         if (m) show_draw(2, s, t, car, m);
         return 1;
@@ -464,10 +469,10 @@ static int show_car(const GfxState *s, int prim, const GfxVertex *v, uint32_t n,
     }
     R.show_floor = 1e9f;
     for (i = 0; i < m; i++) R.show_floor = SDL_min(R.show_floor, pos[i][0] * SHOW_UP[0] + pos[i][1] * SHOW_UP[1] + pos[i][2] * SHOW_UP[2]);
-    if (a) draw_with(s, prim, part[0], a, t, 0, 0);
+    if (a) draw_to(s, prim, part[0], a, t);
     pass_end();
     R.show_serial = V.serial;
-    if (!(R.show_ok = show_build((const float (*)[3])pos, m))) { R.can = 0; draw_with(s, prim, part[1], b, t, 0, 0); return 1; }
+    if (!V.large && !(R.show_ok = show_build((const float (*)[3])pos, m))) { R.can = 0; draw_to(s, prim, part[1], b, t); return 1; }
     {
         ShowVertex q[6];
         const float w = (float)V.small.w, h = (float)V.small.h;
@@ -475,7 +480,7 @@ static int show_car(const GfxState *s, int prim, const GfxVertex *v, uint32_t n,
         for (i = 0; i < 6; i++) { q[i].x = i == 1 || i == 2 || i == 4 ? w : 0; q[i].y = i == 2 || i == 4 || i == 5 ? h : 0; q[i].rhw = 1; }
         show_draw(0, s, NULL, q, 6);
     }
-    draw_with(s, prim, part[1], b, t, 0, 0);
+    draw_to(s, prim, part[1], b, t);
     show_draw(1, s, t, car, m);
     return 1;
 }

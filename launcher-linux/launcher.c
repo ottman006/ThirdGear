@@ -602,6 +602,7 @@ static void scr_gfx(void) {
     CHOICE(&port, "Edge smoothing", "antialias", "4", rt_active() ? "Smooths jagged edges. Has a major impact on performance with ray tracing on." : "Smooths jagged edges. Turn it down if races are not smooth.", {"0", "Off"}, {"2", "2x"}, {"4", "4x"}, {"8", "8x"});
     if (heavy_ask("antialias", "0", was)) { page_end(); return; }
     CHOICE(&port, "Road sharpness", "anisotropy", "16", "Keeps the road sharp in the distance.", {"1", "Lowest"}, {"2", "2x"}, {"4", "4x"}, {"8", "8x"}, {"16", "Highest"});
+    experimental = 1; CHOICE(&port, "Sharp menus", "sharp_menus", "off", "The cars in the menus at your screen's full resolution, and crisp text and buttons. Everything stays the same size.", {"off", "Off"}, {"on", "On"});
     snprintf(was, sizeof was, "%s", conf_get(&port, "supersample", "1"));
     experimental = 1; CHOICE(&port, "Supersampling", "supersample", "1", rt_active() ? "Cleaner fences, wires and trees. Has a major impact on performance with ray tracing on." : "Cleaner fences, wires and trees, but VERY heavy on the graphics card: 1.5x is twice the work, 2x four times. If the game slows down, turn this off first.", {"1", "Off"}, {"1.5", "1.5x"}, {"2", "2x"});
     if (heavy_ask("supersample", "1", was)) { page_end(); return; }

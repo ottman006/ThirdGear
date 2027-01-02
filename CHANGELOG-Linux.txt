@@ -1,6 +1,20 @@
 ThirdGear, version 1.9
 
-New, all off until you choose them (launcher, Graphics and sound). All need the Vulkan engine.
+New, all off until you choose them (launcher, Graphics and sound). All but the first need the
+Vulkan engine.
+- Sharp menus: the cars in the menus are drawn at your screen's full resolution, and text, buttons
+  and backgrounds get crisp edges. Everything stays the same size. Works with OpenGL too.
+- Ray tracing, a first version. The whole track and the cars are there in three dimensions, and light
+  is followed through them:
+  - By day, cars, trees, fences, poles and buildings throw real shadows from the sun, sharp where
+    they start and softer farther away.
+  - At night, headlights light the road ahead and what stands beside it, with soft shadows. Your own
+    are the brightest; those of cars behind you only give a hint.
+  - Police cars with their siren on throw red and blue light on the road, banks, trees and cars.
+  - The spinning car in the menus stands under showroom lights: they show in the paint and the glass
+    as it turns, and the car throws a soft shadow on the floor.
+  It needs a graphics card with ray tracing: AMD RX 6000, NVIDIA RTX 2000, Intel Arc or newer. On
+  others the game runs without it.
 - Wet roads: when it rains, roads turn darker and mirror cars, fences, trees and the sky, with
   puddles here and there. Soft or strong. Weather has to be on in the game's race options.
 - Sun rays: by day, rays of light fall past trees and hills when you drive toward the sun. Soft or
@@ -14,16 +28,25 @@ Also new
 - The launcher starts with the song Showcase 2. If you picked a song, yours stays.
 
 Fixed
+- Contact shading and wet roads measured wrongly in split screen.
 - At night, thin lines of light no longer show along ridges, banks, roofs and road edges in the
   distance, from headlights that fall on what is hidden behind them. Both engines.
 - With Edge smoothing on, headlights no longer leave very bright dots along edges. Both engines.
 
 Changed
 - The launcher marks what ThirdGear adds to the picture as experimental: Vulkan, supersampling,
-  glow, colors, shading, fog and headlights, wet roads, sun rays, speed blur and texture packs.
+  sharp menus, glow, colors, shading, fog and headlights, wet roads, sun rays, speed blur, ray
+  tracing and texture packs.
 - Fog and headlights says what to do on built-in graphics: set Edge smoothing to 2x or Off with it.
 
 Good to know
+- Ray tracing is heavy, and far heavier with Edge smoothing or Supersampling: even an RX 6800 XT
+  slows down a lot. So the launcher turns both off when ray tracing is turned on, and puts them back
+  when it is turned off. You can still turn them on; it warns you first.
+- Ray tracing has run on an RTX 2070, an RX 6800 XT and an RX 6550.
+- With ray tracing at night, headlights are worked out anew and look different from Fog and
+  headlights, Smooth. The mirror shows them as the game draws them.
+- Signs that were knocked over, and things that move by themselves, do not throw shadows yet.
 - A mirror can only show what is on the screen: what is out of view is missing from the road too.
 - Wet roads is the heaviest of the three, and only costs anything when it rains. If a rainy race is
   slow, turn it off first.

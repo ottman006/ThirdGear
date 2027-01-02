@@ -25,6 +25,7 @@
 
 #include "gfx.h"
 #include "gfx_vk.h"
+#include "shaders/menu_gl.h"
 #include "texpack.h"
 #include "plat.h"
 #include "rt.h"
@@ -76,6 +77,9 @@ static struct {
     uint32_t TW, TH;
     GLuint sfbo, scolor, sdepth;
     int small, dx, dy, dw, dh;
+    /* sharp menus (as in gfx_vk.c): fbo has the small surface at full size, with the 3D parts drawn there again */
+    int sharp, menu_fresh, menu_2d, menu_open, menu_depth;
+    GLuint swas, menu_prog; GLint mu_size, mu_keep;
     GLint u_scale, u_textured, u_texop, u_fog, u_fogcol, u_spec, u_atest, u_aref, u_afunc, u_light;
     GLuint tex[MAX_TEX];
     uint8_t tex_linear[MAX_TEX], tex_addr[MAX_TEX], tex_mip[MAX_TEX], tex_levels[MAX_TEX], tex_auto[MAX_TEX];
@@ -435,7 +439,7 @@ static void bind_target(void) {
 
 static void set_target(const Cmd *c) {
     uint32_t w = (uint32_t)c->i[0], h = (uint32_t)c->i[1];
-    G.small = w != 0;
+    G.small = w != 0; G.menu_fresh = 0; G.menu_2d = 1; G.menu_open = 0;
     if (G.small) {
         if (!G.sfbo || w != G.TW || h != G.TH) {
             if (G.sfbo) { glDeleteFramebuffers(1, &G.sfbo); glDeleteTextures(1, &G.scolor); glDeleteRenderbuffers(1, &G.sdepth); }
@@ -452,6 +456,14 @@ static void set_target(const Cmd *c) {
             glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, G.scolor, 0);
             glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_DEPTH_ATTACHMENT, GL_RENDERBUFFER, G.sdepth);
             if (glCheckFramebufferStatus(GL_FRAMEBUFFER) != GL_FRAMEBUFFER_COMPLETE) rt_fatal(NULL, "GL mode framebuffer incomplete");
+            if (G.sharp) {
+                if (!G.swas) glGenTextures(1, &G.swas);
+                glBindTexture(GL_TEXTURE_2D, G.swas);
+                glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, (GLsizei)w, (GLsizei)h, 0, GL_BGRA, GL_UNSIGNED_BYTE, NULL);
+                glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST); glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+                glBindTexture(GL_TEXTURE_2D, G.scolor);
+                glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE); glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+            }
         }
         G.TW = w; G.TH = h;
         G.dx = c->i[2]; G.dy = c->i[3]; G.dw = c->i[4]; G.dh = c->i[5];
@@ -467,6 +479,82 @@ static void resolve(void) {
     glBindFramebuffer(GL_DRAW_FRAMEBUFFER, G.rfbo);
     glBlitFramebuffer(0, 0, (GLint)G.W, (GLint)G.H, 0, 0, (GLint)G.W, (GLint)G.H, GL_COLOR_BUFFER_BIT, GL_NEAREST);
     glEnable(GL_SCISSOR_TEST);
+}
+
+/* ---- sharp menus: see gfx_vk.c's ---- */
+static void menu_start(void) {
+    const char *vs = "#version 120\nattribute vec4 a_pos;\nvarying vec2 v_uv;\nvoid main() { v_uv = a_pos.xy * 0.5 + 0.5; gl_Position = vec4(a_pos.xy, 0.0, 1.0); }\n";
+    GLint ok = 0;
+    G.menu_prog = glCreateProgram();
+    glAttachShader(G.menu_prog, shader(GL_VERTEX_SHADER, vs)); glAttachShader(G.menu_prog, shader(GL_FRAGMENT_SHADER, glsl_menu_frag));
+    glBindAttribLocation(G.menu_prog, 0, "a_pos");
+    glLinkProgram(G.menu_prog);
+    glGetProgramiv(G.menu_prog, GL_LINK_STATUS, &ok);
+    if (!ok) { rt_log("gfx: sharp menus do not work on this graphics driver"); G.sharp = 0; return; }
+    glUseProgram(G.menu_prog);
+    glUniform1i(glGetUniformLocation(G.menu_prog, "u_now"), 0); glUniform1i(glGetUniformLocation(G.menu_prog, "u_was"), 1);
+    G.mu_size = glGetUniformLocation(G.menu_prog, "u_size"); G.mu_keep = glGetUniformLocation(G.menu_prog, "u_keep");
+    glUseProgram(G.prog);
+}
+static void menu_enlarge(int keep) {
+    static const float tri[3][4] = {{-1, -1, 0, 1}, {3, -1, 0, 1}, {-1, 3, 0, 1}};
+    glBindFramebuffer(GL_FRAMEBUFFER, G.fbo);
+    glDisable(GL_SCISSOR_TEST); glDisable(GL_BLEND); glDisable(GL_DEPTH_TEST);
+    glDepthMask(GL_TRUE); glClearColor(0, 0, 0, 1);
+    if (!keep || G.menu_depth) glClear((keep ? 0 : GL_COLOR_BUFFER_BIT) | GL_DEPTH_BUFFER_BIT);
+    G.menu_depth = 0;
+    glViewport(G.dx, (GLint)G.H - G.dy - G.dh, G.dw, G.dh);
+    glUseProgram(G.menu_prog);
+    glUniform2f(G.mu_size, (float)G.TW, (float)G.TH); glUniform1f(G.mu_keep, (float)keep);
+    glActiveTexture(GL_TEXTURE1); glBindTexture(GL_TEXTURE_2D, G.swas); glActiveTexture(GL_TEXTURE0); glBindTexture(GL_TEXTURE_2D, G.scolor);
+    glDisableVertexAttribArray(1); glDisableVertexAttribArray(2); glDisableVertexAttribArray(3);
+    glVertexAttribPointer(0, 4, GL_FLOAT, GL_FALSE, sizeof tri[0], tri);
+    glDrawArrays(GL_TRIANGLES, 0, 3);
+    glEnableVertexAttribArray(1); glEnableVertexAttribArray(2); glEnableVertexAttribArray(3);
+    glUseProgram(G.prog);
+    glEnable(GL_SCISSOR_TEST);
+    bind_target();
+    G.menu_2d = 0;
+}
+static void menu_begin(void) {
+    if (!G.menu_fresh) menu_enlarge(0);
+    else if (G.menu_2d || G.menu_depth) menu_enlarge(1);
+    G.menu_fresh = G.menu_open = 1;
+}
+static void menu_flat(void) {
+    if (G.menu_open) {
+        glBindTexture(GL_TEXTURE_2D, G.swas);
+        glCopyTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, 0, 0, (GLsizei)G.TW, (GLsizei)G.TH);
+        G.menu_open = 0;
+    }
+    G.menu_2d = 1;
+}
+static void menu_done(void) {
+    if (G.menu_2d) menu_enlarge(G.menu_fresh);
+    G.menu_fresh = G.menu_open = 0; G.menu_2d = 0;
+}
+static void draw(const Cmd *c);
+static void menu_draw(const Cmd *c) {
+    static GfxVertex *b; static int room_for;
+    const GfxVertex *v = (const GfxVertex *)c->data;
+    const float kx = (float)G.dw / (float)G.TW, ky = (float)G.dh / (float)G.TH;
+    const int n = c->i[1], solid = c->i[0] == GFX_TRIS && n > 0 && (c->st.depth_test || (G.menu_open && c->st.blend && c->st.blend_fn == GFX_BLEND_ADD));       /* or the flares of its lights */
+    const uint32_t w = G.TW, h = G.TH;
+    const int s0 = G.sx0, s1 = G.sy0, s2 = G.sx1, s3 = G.sy1;
+    Cmd large = *c;
+    int i;
+    if (solid) menu_begin(); else menu_flat();
+    draw(c);
+    if (!solid) return;
+    if (n > room_for) { room_for = n * 2; b = (GfxVertex *)realloc(b, (size_t)room_for * sizeof *b); if (!b) rt_fatal(NULL, "out of memory"); }
+    for (i = 0; i < n; i++) { b[i] = v[i]; b[i].x = (float)G.dx + v[i].x * kx; b[i].y = (float)G.dy + v[i].y * ky; }
+    large.data = (void *)b;
+    G.small = 0; G.TW = G.W; G.TH = G.H;
+    G.sx0 = G.dx + (int)SDL_floorf((float)s0 * kx); G.sy0 = G.dy + (int)SDL_floorf((float)s1 * ky); G.sx1 = G.dx + (int)SDL_ceilf((float)s2 * kx); G.sy1 = G.dy + (int)SDL_ceilf((float)s3 * ky);
+    bind_target();
+    draw(&large);
+    G.small = 1; G.TW = w; G.TH = h; G.sx0 = s0; G.sy0 = s1; G.sx1 = s2; G.sy1 = s3;
+    bind_target();
 }
 
 /* The frames-per-second counter (port.txt fps_counter = 1; F11 shows and hides it), with what draws: over the
@@ -551,7 +639,8 @@ static void present_vk(int vsync) {
 static void present(int vsync) {
     int ww, wh, dw, dh, dx, dy;
     GLuint out = G.fbo;                 /* the plain display-sized image */
-    if (G.small) {                      /* the mode-sized surface, scaled into the display one */
+    if (G.small && G.sharp) menu_done();
+    if (G.small && !G.sharp) {          /* the mode-sized surface, scaled into the display one */
         out = G.rfbo;
         glDisable(GL_SCISSOR_TEST);
         glBindFramebuffer(GL_FRAMEBUFFER, out);
@@ -652,13 +741,14 @@ static void execute(Cmd *c) {
         scissor(G.sx0, G.sy0, G.sx1, G.sy1);
         break;
     case C_CLEAR:
+        if (G.small && G.sharp) { if (c->i[4]) menu_flat(); if (c->i[5]) G.menu_depth = 1; }
         scissor(c->i[0], c->i[1], c->i[2], c->i[3]);
         glClearColor(((c->u >> 16) & 255) / 255.0f, ((c->u >> 8) & 255) / 255.0f, (c->u & 255) / 255.0f, 1.0f);
         glDepthMask(GL_TRUE);
         glClear((c->i[4] ? GL_COLOR_BUFFER_BIT : 0) | (c->i[5] ? GL_DEPTH_BUFFER_BIT : 0));
         scissor(G.sx0, G.sy0, G.sx1, G.sy1);
         break;
-    case C_DRAW: draw(c); break;
+    case C_DRAW: if (G.small && G.sharp) menu_draw(c); else draw(c); break;
     case C_PRESENT:
         if (G.vk) present_vk(c->i[0]); else present(c->i[0]);
         SDL_LockMutex(G.m);
@@ -693,6 +783,7 @@ static void execute(Cmd *c) {
         break;
     }
     case C_WRITE:
+        if (G.small && G.sharp) menu_flat();
         glBindTexture(GL_TEXTURE_2D, G.screen_tex);
         glTexSubImage2D(GL_TEXTURE_2D, 0, 0, c->i[0], (GLsizei)c->i[2], c->i[1] - c->i[0], GL_BGRA, GL_UNSIGNED_BYTE, c->data);
         band_quad(G.screen_tex, (uint32_t)c->i[0], (uint32_t)c->i[1]);   /* top row first, like the vertices */
@@ -716,6 +807,7 @@ static int start_vk(void) {
     G.samples = want <= 1 ? 0 : want;
     G.aniso = (float)rt_cfg_int("anisotropy", 16);
     G.win = window(SDL_WINDOW_VULKAN);
+    vk_sharp_menus(G.sharp);
     vk_rt_want(SDL_strcasecmp(rt_cfg_str("ray_tracing", "off"), "on") == 0);
     if (!G.win) snprintf(why, sizeof why, "%s", SDL_GetError());
     else if (vk_start(G.win, &G.W, &G.H, G.bw, G.bh, &G.samples, &G.aniso, !SDL_strcasecmp(rt_cfg_str("lighting", "original"), "smooth"), why, sizeof why)) { G.TW = G.W; G.TH = G.H; return 1; }
@@ -739,6 +831,7 @@ static void start_gl(void) {
         rt_fatal(NULL, "This game needs OpenGL 2.1 with framebuffer objects; the graphics driver has OpenGL %d.%d. Install the graphics card's own driver.",
                  epoxy_gl_version() / 10, epoxy_gl_version() % 10);
     gl_setup();
+    if (G.sharp) menu_start();
     glEnableVertexAttribArray(0); glEnableVertexAttribArray(1);
     glEnableVertexAttribArray(2); glEnableVertexAttribArray(3);
     rt_log("gfx: OpenGL %s, %s; render target %ux%u", glGetString(GL_VERSION), glGetString(GL_RENDERER), G.W, G.H);
@@ -747,6 +840,7 @@ static void start_gl(void) {
 static int render_thread(void *arg) {
     const char *e = getenv("NFS3_RENDERER");            /* over port.txt's (tests) */
     (void)arg;
+    G.sharp = !SDL_strcasecmp(rt_cfg_str("sharp_menus", "off"), "on");
     G.vk = !SDL_strcasecmp(e ? e : rt_cfg_str("renderer", "opengl"), "vulkan") && start_vk();
     if (!G.vk) start_gl();
     SDL_SignalSemaphore(G.ready);
