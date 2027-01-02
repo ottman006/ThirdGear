@@ -38,7 +38,7 @@
 #define GREEN 0x8EE28AFFu
 #define PATCH_URL "https://veg.by/en/projects/nfs3/"
 
-enum { S_HOME, S_FIRST, S_BROWSE, S_SETUP, S_FAILED, S_GFX, S_CTRL, S_TEST, S_FOLDER, S_MUSIC, S_START, S_WHERE, S_UPDATE, S_MEET, S_ENTRY, S_CHEATS, S_PACKS };
+enum { S_HOME, S_FIRST, S_BROWSE, S_SETUP, S_FAILED, S_GFX, S_CTRL, S_TEST, S_FOLDER, S_MUSIC, S_START, S_WHERE, S_UPDATE, S_MEET, S_ENTRY, S_CHEATS, S_PACKS, S_HEAVY };
 static int screen = S_HOME, screen_after_browse;
 
 static char here[1024], assets[1100], kit[1100], game_exe[1100], self[1100];
@@ -530,17 +530,69 @@ static void scr_packs(void) {
     page_end();
 }
 
+/* Ray tracing with edge smoothing or supersampling brings even strong cards down. So these two go off when it comes on,
+ * and come back as they were when it goes off; who turns one on all the same is asked first. */
+static int rt_active(void) { return !strcasecmp(conf_get(&port, "renderer", "opengl"), "vulkan") && !strcasecmp(conf_get(&port, "ray_tracing", "off"), "on"); }
+static void rt_sync(void) {
+    const int low = conf_int(&mine, "rt_low", 0), on = rt_active();
+    char v[40];
+    if (on && !low) {
+        snprintf(v, sizeof v, "%s", conf_get(&port, "antialias", "4")); conf_set(&mine, "rt_was_antialias", v);
+        snprintf(v, sizeof v, "%s", conf_get(&port, "supersample", "1")); conf_set(&mine, "rt_was_supersample", v);
+        conf_set(&port, "antialias", "0"); conf_set(&port, "supersample", "1"); conf_set(&mine, "rt_low", "1");
+    } else if (!on && low) {
+        if (!strcmp(conf_get(&port, "antialias", "4"), "0")) { snprintf(v, sizeof v, "%s", conf_get(&mine, "rt_was_antialias", "4")); conf_set(&port, "antialias", v); }
+        if (!strcmp(conf_get(&port, "supersample", "1"), "1")) { snprintf(v, sizeof v, "%s", conf_get(&mine, "rt_was_supersample", "1")); conf_set(&port, "supersample", v); }
+        conf_set(&mine, "rt_low", "0");
+    }
+}
+static char heavy_key[20], heavy_val[20];
+static int heavy_focus, heavy_back; static float heavy_scroll;
+/* after the row that changes key: it went from off to on while ray tracing is on */
+static int heavy_ask(const char *key, const char *off, const char *was) {
+    const char *v = conf_get(&port, key, off);
+    if (!rt_active() || strcmp(was, off) || !strcmp(v, off)) return 0;
+    snprintf(heavy_key, sizeof heavy_key, "%s", key); snprintf(heavy_val, sizeof heavy_val, "%s", v);
+    conf_set(&port, key, off);
+    heavy_focus = focus; heavy_scroll = scroll; screen = S_HEAVY; focus = 0; focus_set = 1;
+    return 1;
+}
+static void scr_heavy(void) {
+    const int ss = !strcmp(heavy_key, "supersample");
+    char t[400];
+    int done = 0;
+    text(F_TITLE, 60, PX, 40, WHITE, "This will slow it down");
+    rrect(PX - 16, 116, PW + 32, 250, 14, 0x08080AC4);
+    snprintf(t, sizeof t, "%s %sx with ray tracing", ss ? "Supersampling" : "Edge smoothing", heavy_val);
+    text(F_HEAD, 26, PX + 8, 134, AMBER, t);
+    text_wrap(F_TEXT, 18, PX + 8, 180, PW - 20, SOFT, ss ? "Supersampling has a major impact on performance with ray tracing on: all the rays are followed again for the larger picture. Even an RX 6800 XT slows down a lot." :
+              "Edge smoothing has a major impact on performance with ray tracing on. Even an RX 6800 XT slows down a lot.");
+    text_wrap(F_TEXT, 18, PX + 8, 290, PW - 20, SOFT, "If races are not smooth, turn it off again first.");
+    if (button(PX, 396, 250, 60, 28, "Keep it off", 1)) done = 1;
+    if (button(PX + 268, 400, 250, 52, 22, "Turn it on anyway", 0)) { conf_set(&port, heavy_key, heavy_val); done = 1; }
+    if (nav & N_BACK) { nav &= ~(unsigned)N_BACK; done = 1; }
+    mute_button();
+    { float w; keycap(PX, LH - 44, use_pad ? "D-pad" : "Arrows", &w); text(F_TEXT, 15, PX + w + 8, LH - 40, SOFT, "Choose"); }
+    if (done) { screen = S_GFX; focus = heavy_focus; focus_set = 1; heavy_back = 1; }
+}
 static void scr_gfx(void) {
+    char was[40];
+    if (heavy_back) { scroll = scroll_to = heavy_scroll; heavy_back = 0; }
+    rt_sync();
     page_begin("Graphics and sound");
     choice(&port, "Resolution", "resolution", "auto", res, nres, "How sharp races are. A lower one runs faster on weak graphics.");
     experimental = !strcasecmp(conf_get(&port, "renderer", "opengl"), "vulkan"); CHOICE(&port, "Graphics engine", "renderer", "opengl", "Vulkan is new, and has the effects below, from glow to speed blur. Without those the two look the same. Where it does not start, OpenGL takes over.", {"opengl", "OpenGL"}, {"vulkan", "Vulkan (new)"});
     CHOICE(&port, "Full screen", "fullscreen", "0", "Start in full screen. Alt+Enter switches while you play.", ONOFF);
     CHOICE(&port, "Picture shape", "aspect", "16:9", "Widescreen shows more to the sides. 4:3 is the original picture.", {"16:9", "Widescreen"}, {"4:3", "Original 4:3"});
-    CHOICE(&port, "Edge smoothing", "antialias", "4", "Smooths jagged edges. Turn it down if races are not smooth.", {"0", "Off"}, {"2", "2x"}, {"4", "4x"}, {"8", "8x"});
+    snprintf(was, sizeof was, "%s", conf_get(&port, "antialias", "4"));
+    CHOICE(&port, "Edge smoothing", "antialias", "4", rt_active() ? "Smooths jagged edges. Has a major impact on performance with ray tracing on." : "Smooths jagged edges. Turn it down if races are not smooth.", {"0", "Off"}, {"2", "2x"}, {"4", "4x"}, {"8", "8x"});
+    if (heavy_ask("antialias", "0", was)) { page_end(); return; }
     CHOICE(&port, "Road sharpness", "anisotropy", "16", "Keeps the road sharp in the distance.", {"1", "Lowest"}, {"2", "2x"}, {"4", "4x"}, {"8", "8x"}, {"16", "Highest"});
-    experimental = 1; CHOICE(&port, "Supersampling", "supersample", "1", "Cleaner fences, wires and trees, but VERY heavy on the graphics card: 1.5x is twice the work, 2x four times. If the game slows down, turn this off first.", {"1", "Off"}, {"1.5", "1.5x"}, {"2", "2x"});
+    snprintf(was, sizeof was, "%s", conf_get(&port, "supersample", "1"));
+    experimental = 1; CHOICE(&port, "Supersampling", "supersample", "1", rt_active() ? "Cleaner fences, wires and trees. Has a major impact on performance with ray tracing on." : "Cleaner fences, wires and trees, but VERY heavy on the graphics card: 1.5x is twice the work, 2x four times. If the game slows down, turn this off first.", {"1", "Off"}, {"1.5", "1.5x"}, {"2", "2x"});
+    if (heavy_ask("supersample", "1", was)) { page_end(); return; }
     if (!strcasecmp(conf_get(&port, "renderer", "opengl"), "vulkan")) {
-        experimental = 1; CHOICE(&port, "Ray tracing", "ray_tracing", "off", "Real shadows from the sun and headlights, and police lights that light up the road. Needs a card with ray tracing, such as RX 6000 or RTX 2000 and newer. Very heavy.", {"off", "Off"}, {"on", "On"});
+        experimental = 1; CHOICE(&port, "Ray tracing", "ray_tracing", "off", "Real shadows, and police lights on the road. Needs an RX 6000, RTX 2000 or newer. Turns Edge smoothing and Supersampling off, as they slow it down a lot.", {"off", "Off"}, {"on", "On"});
         experimental = 1; CHOICE(&port, "Glow", "glow", "off", "Headlights, tail lights, police lights, street lamps and the sun glow.", {"off", "Off"}, {"soft", "Soft"}, {"strong", "Strong"});
         experimental = 1; CHOICE(&port, "Colors", "colors", "original", "While you drive, F10 or pressing the right stick in goes to the next one.", {"original", "Original"}, {"vivid", "Vivid"}, {"sunset", "Warm sunset"});
         experimental = 1; CHOICE(&port, "Contact shading", "contact_shading", "off", "Darkens where cars meet the road and trees the ground, so that they do not seem to float.", {"off", "Off"}, {"soft", "Soft"}, {"strong", "Strong"});
@@ -579,7 +631,7 @@ static void scr_gfx(void) {
         }
     }
     if (row(sure ? "Press again to reset" : "Reset settings", "", "Puts graphics, sound and controller settings back to the start. Saves are kept.", 0)) {
-        if (sure++) { char p[1200]; snprintf(p, sizeof p, "%s/port.txt", settings); unlink(p); ensure_port(); sure = 0; }
+        if (sure++) { char p[1200]; snprintf(p, sizeof p, "%s/port.txt", settings); unlink(p); ensure_port(); conf_set(&mine, "rt_low", "0"); sure = 0; }
     }
     if (nav & (N_UP | N_DOWN)) sure = 0;
     page_end();
@@ -1471,12 +1523,13 @@ int main(int argc, char **argv) {
         LW = (float)w / S; LH = (float)h / S;
         if (lastpx != (int)(S * 1000)) { lastpx = (int)(S * 1000); ui_reset(); }
 
-        if (screen != focus_screen) { focus_screen = screen; if (!focus_set) focus = screen == S_MEET ? (meet_was = meet_list(NULL, 0, NULL, NULL, NULL)) : 0; scroll = scroll_to = 0; sure = 0; nav &= ~(unsigned)N_OK; clicked = 0; }
+        if (screen != focus_screen) { focus_screen = screen; count = 0; if (!focus_set) focus = screen == S_MEET ? (meet_was = meet_list(NULL, 0, NULL, NULL, NULL)) : 0; scroll = scroll_to = 0; sure = 0; nav &= ~(unsigned)N_OK; clicked = 0; }
         focus_set = 0;
         if (nav & N_UP) focus--;
         if (nav & N_DOWN) focus++;
         if (count) focus = (focus + count) % count;
         count = 0;
+        if (screen == S_HOME) rt_sync();
         background();
         meet_looking(screen == S_MEET || screen == S_ENTRY);
         {
@@ -1484,7 +1537,7 @@ int main(int argc, char **argv) {
             switch (s) {
             case S_HOME: scr_home(); break; case S_FIRST: scr_first(); break; case S_BROWSE: scr_browse(); break; case S_SETUP: scr_setup(); break;
             case S_FAILED: scr_failed(); break; case S_GFX: scr_gfx(); break; case S_CTRL: scr_ctrl(); break; case S_TEST: scr_test(); break;
-            case S_FOLDER: scr_folder(); break; case S_MUSIC: scr_music(); break; case S_START: scr_start(); break; case S_WHERE: scr_where(); break; case S_UPDATE: scr_update(); break; case S_MEET: scr_meet(); break; case S_ENTRY: scr_entry(); break; case S_CHEATS: scr_cheats(); break; case S_PACKS: scr_packs(); break;
+            case S_FOLDER: scr_folder(); break; case S_MUSIC: scr_music(); break; case S_START: scr_start(); break; case S_WHERE: scr_where(); break; case S_UPDATE: scr_update(); break; case S_MEET: scr_meet(); break; case S_ENTRY: scr_entry(); break; case S_CHEATS: scr_cheats(); break; case S_PACKS: scr_packs(); break; case S_HEAVY: scr_heavy(); break;
             }
             if (s == screen && nav & N_BACK) {
                 if (s == S_ENTRY) entry_close(0);

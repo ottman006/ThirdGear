@@ -15,8 +15,10 @@ Fixed
 - Contact shading and wet roads measured wrongly in split screen.
 
 Good to know
-- Ray tracing is heavy. If the game slows down, try it with Supersampling off and Edge smoothing at
-  2x first.
+- Ray tracing is heavy, and far heavier with Edge smoothing or Supersampling: even an RX 6800 XT
+  slows down a lot. So the launcher turns both off when ray tracing is turned on, and puts them back
+  when it is turned off. You can still turn them on; it warns you first.
+- Ray tracing has run on an RTX 2070, an RX 6800 XT and an RX 6550.
 - With ray tracing at night, headlights are worked out anew and look different from Fog and
   headlights, Smooth. The mirror shows them as the game draws them.
 - Signs that were knocked over, and things that move by themselves, do not throw shadows yet.
