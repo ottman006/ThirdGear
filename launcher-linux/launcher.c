@@ -399,6 +399,7 @@ static void page_begin(const char *title) {
     row_y = PY - scroll; help = "";
     { SDL_Rect c = {(int)((PX - 16) * S), (int)(PY * S), (int)((PW + 32) * S), (int)(page_h * S)}; SDL_SetRenderClipRect(ren, &c); }
 }
+static int experimental;                 /* the next row is something ThirdGear adds to the game: it says so */
 /* returns -1, +1 for a change, 2 for "chosen", 0 for nothing; val NULL: a plain button row */
 static int row(const char *label, const char *val, const char *h, int arrows) {
     float y = row_y, x = PX, vis = y > PY - RH && y < PY + page_h;
@@ -419,6 +420,10 @@ static int row(const char *label, const char *val, const char *h, int arrows) {
     if (vis) {
         if (f) { rrect(x, y, PW, RH - 4, 8, 0xFFFFFF1F); rrect(x, y + 6, 4, RH - 16, 2, AMBER); }
         text(F_HEAD, 24, x + 18, y + 7, WHITE, label);
+        if (experimental) {
+            const float bx = x + 18 + text_w(F_HEAD, 24, label) + 12, bw = text_w(F_BOLD, 12, "EXPERIMENTAL") + 14;
+            rring(bx, y + 11, bw, 20, 5, 1, AMBER); text_c(F_BOLD, 12, bx + bw / 2, y + 14, AMBER, "EXPERIMENTAL");
+        }
         if (val && arrows) {
             Uint32 c = f ? AMBER : 0xFFFFFF8C;
             float cy = y + (RH - 4) / 2;
@@ -428,6 +433,7 @@ static int row(const char *label, const char *val, const char *h, int arrows) {
     }
     my = save;
     row_y += RH;
+    experimental = 0;
     return r;
 }
 static void page_end(void) {
@@ -527,30 +533,30 @@ static void scr_packs(void) {
 static void scr_gfx(void) {
     page_begin("Graphics and sound");
     choice(&port, "Resolution", "resolution", "auto", res, nres, "How sharp races are. A lower one runs faster on weak graphics.");
-    CHOICE(&port, "Graphics engine", "renderer", "opengl", "Vulkan is new, and has the effects below, from glow to speed blur. Without those the two look the same. Where it does not start, OpenGL takes over.", {"opengl", "OpenGL"}, {"vulkan", "Vulkan (new)"});
+    experimental = !strcasecmp(conf_get(&port, "renderer", "opengl"), "vulkan"); CHOICE(&port, "Graphics engine", "renderer", "opengl", "Vulkan is new, and has the effects below, from glow to speed blur. Without those the two look the same. Where it does not start, OpenGL takes over.", {"opengl", "OpenGL"}, {"vulkan", "Vulkan (new)"});
     CHOICE(&port, "Full screen", "fullscreen", "0", "Start in full screen. Alt+Enter switches while you play.", ONOFF);
     CHOICE(&port, "Picture shape", "aspect", "16:9", "Widescreen shows more to the sides. 4:3 is the original picture.", {"16:9", "Widescreen"}, {"4:3", "Original 4:3"});
     CHOICE(&port, "Edge smoothing", "antialias", "4", "Smooths jagged edges. Turn it down if races are not smooth.", {"0", "Off"}, {"2", "2x"}, {"4", "4x"}, {"8", "8x"});
     CHOICE(&port, "Road sharpness", "anisotropy", "16", "Keeps the road sharp in the distance.", {"1", "Lowest"}, {"2", "2x"}, {"4", "4x"}, {"8", "8x"}, {"16", "Highest"});
-    CHOICE(&port, "Supersampling", "supersample", "1", "Cleaner fences, wires and trees, but VERY heavy on the graphics card: 1.5x is twice the work, 2x four times. If the game slows down, turn this off first.", {"1", "Off"}, {"1.5", "1.5x"}, {"2", "2x"});
+    experimental = 1; CHOICE(&port, "Supersampling", "supersample", "1", "Cleaner fences, wires and trees, but VERY heavy on the graphics card: 1.5x is twice the work, 2x four times. If the game slows down, turn this off first.", {"1", "Off"}, {"1.5", "1.5x"}, {"2", "2x"});
     if (!strcasecmp(conf_get(&port, "renderer", "opengl"), "vulkan")) {
-        CHOICE(&port, "Glow", "glow", "off", "Headlights, tail lights, police lights, street lamps and the sun glow.", {"off", "Off"}, {"soft", "Soft"}, {"strong", "Strong"});
-        CHOICE(&port, "Colors", "colors", "original", "While you drive, F10 or pressing the right stick in goes to the next one.", {"original", "Original"}, {"vivid", "Vivid"}, {"sunset", "Warm sunset"});
-        CHOICE(&port, "Contact shading", "contact_shading", "off", "Darkens where cars meet the road and trees the ground, so that they do not seem to float.", {"off", "Off"}, {"soft", "Soft"}, {"strong", "Strong"});
-        CHOICE(&port, "Fog and headlights", "lighting", "original", "Smooth: fog fades evenly, and headlights light up the road itself. On built-in graphics, set Edge smoothing to 2x or Off with this.", {"original", "Original"}, {"smooth", "Smooth"});
-        CHOICE(&port, "Wet roads", "wet_roads", "off", "When it rains, roads turn dark and mirror cars, trees and the sky. Turn on weather in the game's race options. Heavy on built-in graphics.", {"off", "Off"}, {"soft", "Soft"}, {"strong", "Strong"});
-        CHOICE(&port, "Sun rays", "sun_rays", "off", "By day, rays of light fall past trees and hills when you drive toward the sun.", {"off", "Off"}, {"soft", "Soft"}, {"strong", "Strong"});
-        CHOICE(&port, "Speed blur", "speed_blur", "off", "The edges of the picture streak past the faster you go. Your car and the road ahead stay sharp.", {"off", "Off"}, {"soft", "Soft"}, {"strong", "Strong"});
+        experimental = 1; CHOICE(&port, "Glow", "glow", "off", "Headlights, tail lights, police lights, street lamps and the sun glow.", {"off", "Off"}, {"soft", "Soft"}, {"strong", "Strong"});
+        experimental = 1; CHOICE(&port, "Colors", "colors", "original", "While you drive, F10 or pressing the right stick in goes to the next one.", {"original", "Original"}, {"vivid", "Vivid"}, {"sunset", "Warm sunset"});
+        experimental = 1; CHOICE(&port, "Contact shading", "contact_shading", "off", "Darkens where cars meet the road and trees the ground, so that they do not seem to float.", {"off", "Off"}, {"soft", "Soft"}, {"strong", "Strong"});
+        experimental = 1; CHOICE(&port, "Fog and headlights", "lighting", "original", "Smooth: fog fades evenly, and headlights light up the road itself. On built-in graphics, set Edge smoothing to 2x or Off with this.", {"original", "Original"}, {"smooth", "Smooth"});
+        experimental = 1; CHOICE(&port, "Wet roads", "wet_roads", "off", "When it rains, roads turn dark and mirror cars, trees and the sky. Turn on weather in the game's race options. Heavy on built-in graphics.", {"off", "Off"}, {"soft", "Soft"}, {"strong", "Strong"});
+        experimental = 1; CHOICE(&port, "Sun rays", "sun_rays", "off", "By day, rays of light fall past trees and hills when you drive toward the sun.", {"off", "Off"}, {"soft", "Soft"}, {"strong", "Strong"});
+        experimental = 1; CHOICE(&port, "Speed blur", "speed_blur", "off", "The edges of the picture streak past the faster you go. Your car and the road ahead stay sharp.", {"off", "Off"}, {"soft", "Soft"}, {"strong", "Strong"});
     } else {
-        row("Glow", "Needs Vulkan", "Set Graphics engine to Vulkan to use this.", 0);
-        row("Colors", "Needs Vulkan", "Set Graphics engine to Vulkan to use this.", 0);
-        row("Contact shading", "Needs Vulkan", "Set Graphics engine to Vulkan to use this.", 0);
-        row("Fog and headlights", "Needs Vulkan", "Set Graphics engine to Vulkan to use this.", 0);
-        row("Wet roads", "Needs Vulkan", "Set Graphics engine to Vulkan to use this.", 0);
-        row("Sun rays", "Needs Vulkan", "Set Graphics engine to Vulkan to use this.", 0);
-        row("Speed blur", "Needs Vulkan", "Set Graphics engine to Vulkan to use this.", 0);
+        experimental = 1; row("Glow", "Needs Vulkan", "Set Graphics engine to Vulkan to use this.", 0);
+        experimental = 1; row("Colors", "Needs Vulkan", "Set Graphics engine to Vulkan to use this.", 0);
+        experimental = 1; row("Contact shading", "Needs Vulkan", "Set Graphics engine to Vulkan to use this.", 0);
+        experimental = 1; row("Fog and headlights", "Needs Vulkan", "Set Graphics engine to Vulkan to use this.", 0);
+        experimental = 1; row("Wet roads", "Needs Vulkan", "Set Graphics engine to Vulkan to use this.", 0);
+        experimental = 1; row("Sun rays", "Needs Vulkan", "Set Graphics engine to Vulkan to use this.", 0);
+        experimental = 1; row("Speed blur", "Needs Vulkan", "Set Graphics engine to Vulkan to use this.", 0);
     }
-    if (row("Texture packs", pack_now(), "Sharper pictures for roads, cars and scenery, made by players.", 0)) { packs_list(); screen = S_PACKS; return; }
+    experimental = 1; if (row("Texture packs", pack_now(), "Sharper pictures for roads, cars and scenery, made by players.", 0)) { packs_list(); screen = S_PACKS; return; }
     CHOICE(&port, "Smooth distance", "mipmaps", "1", "On stops far scenery from shimmering. Off is the original look.", ONOFF);
     CHOICE(&port, "FPS counter", "fps_counter", "0", "Shows frames per second and the graphics engine. F11 switches it while you play.", ONOFF);
     CHOICE(&port, "3D sound", "sound_3d", "1", "Lets you choose 3D sound in the game's own sound menu.", ONOFF);

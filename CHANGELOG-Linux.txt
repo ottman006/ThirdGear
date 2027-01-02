@@ -14,6 +14,8 @@ Fixed
 - With Edge smoothing on, headlights no longer leave very bright dots along edges. Both engines.
 
 Changed
+- The launcher marks what ThirdGear adds to the picture as experimental: Vulkan, supersampling,
+  glow, colors, shading, fog and headlights, wet roads, sun rays, speed blur and texture packs.
 - Fog and headlights says what to do on built-in graphics: set Edge smoothing to 2x or Off with it.
 
 Good to know
