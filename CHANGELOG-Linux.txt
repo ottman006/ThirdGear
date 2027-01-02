@@ -8,6 +8,10 @@ New, all off until you choose them (launcher, Graphics and sound). All need the 
 - Speed blur: the edges of the picture streak past the faster you go, while your car and the road
   ahead stay sharp. Soft or strong.
 
+Fixed
+- At night, thin lines of light no longer show along ridges, banks and road edges in the distance,
+  from headlights that fall on their hidden side. Both engines.
+
 Changed
 - Fog and headlights says what to do on built-in graphics: set Edge smoothing to 2x or Off with it.
 

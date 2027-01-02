@@ -598,9 +598,9 @@ void vk_tex_free(int id) { tex_drop(&V.tex[id]); V.tex[id].live = 0; }
 
 /* ---- drawing ------------------------------------------------------------------------ */
 static VkPipeline pipe_get(const GfxState *s, int prim, int textured, int lamp, int fog, int beam) {     /* lamp: 0 alpha as it comes, 1 nothing glows here, 2 a light; fog, beam: as game.frag */
-    const int ms = target()->main, light = gfx_light_pass(s) && prim == GFX_TRIS, write = s->depth_test && s->depth_write && !gfx_light_pass(s);
+    const int ms = target()->main, light = gfx_light_pass(s) && prim == GFX_TRIS, slope = light && s->depth_write != LIGHT_AWAY, write = s->depth_test && s->depth_write && !gfx_light_pass(s);
     const int texop = textured ? (s->texop > 4 ? 4 : s->texop) : 0, func = s->depth_test ? s->depth_func & 7 : 7, afunc = s->alpha_test ? (s->alpha_func > 7 ? 7 : s->alpha_func) : 7;
-    const uint32_t key = (uint32_t)(ms | prim << 1 | (s->blend ? 1 + (s->blend_fn & 3) : 0) << 3 | (s->depth_test != 0) << 6 | func << 7 | write << 10 | light << 11 |
+    const uint32_t key = (uint32_t)(ms | prim << 1 | (s->blend ? 1 + (s->blend_fn & 3) : 0) << 3 | (s->depth_test != 0) << 6 | func << 7 | write << 10 | slope << 11 |
                                     textured << 12 | texop << 13 | (s->specular == 1) << 16 | (s->alpha_test == 1) << 17 | afunc << 18 | fog << 21 | lamp << 23 | beam << 25);
     static const VkBlendFactor SRC[4] = {VK_BLEND_FACTOR_SRC_ALPHA, VK_BLEND_FACTOR_SRC_ALPHA, VK_BLEND_FACTOR_ZERO, VK_BLEND_FACTOR_DST_COLOR};
     static const VkBlendFactor DST[4] = {VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA, VK_BLEND_FACTOR_ONE, VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA, VK_BLEND_FACTOR_ZERO};
@@ -641,7 +641,7 @@ static VkPipeline pipe_get(const GfxState *s, int prim, int textured, int lamp, 
     rs.polygonMode = VK_POLYGON_MODE_FILL; rs.cullMode = VK_CULL_MODE_NONE; rs.lineWidth = 1.0f;
     /* gfx.h's depth offset: the slope part here; the fixed part, which a floating-point depth buffer would take as
      * something else, in the vertex shader */
-    rs.depthBiasEnable = light ? VK_TRUE : VK_FALSE; rs.depthBiasSlopeFactor = light ? -(float)GFX_LIGHT_DEPTH_SLOPE : 0.0f;
+    rs.depthBiasEnable = slope ? VK_TRUE : VK_FALSE; rs.depthBiasSlopeFactor = slope ? -(float)GFX_LIGHT_DEPTH_SLOPE : 0.0f;
     mi.rasterizationSamples = ms ? V.samples : VK_SAMPLE_COUNT_1_BIT;
     ds.depthTestEnable = s->depth_test ? VK_TRUE : VK_FALSE; ds.depthWriteEnable = write ? VK_TRUE : VK_FALSE; ds.depthCompareOp = (VkCompareOp)func;    /* the same order as GFX_CMP_* */
     ba.blendEnable = s->blend ? VK_TRUE : VK_FALSE;
@@ -688,7 +688,7 @@ static void draw_with(const GfxState *s, int prim, const GfxVertex *v, uint32_t 
     if (set != V.cur_set) { vkCmdBindDescriptorSets(V.f->cb, VK_PIPELINE_BIND_POINT_GRAPHICS, V.pl, 0, 1, &set, 0, NULL); V.cur_set = set; }
     if (buf != V.cur_buf) { vkCmdBindVertexBuffers(V.f->cb, 0, 1, &buf, &zero); V.cur_buf = buf; }
     u.sx = 2.0f / (float)tg->w; u.sy = 2.0f / (float)tg->h;
-    u.zoff = gfx_light_pass(s) && prim == GFX_TRIS ? (float)GFX_LIGHT_DEPTH_OFFSET / 16777216.0f : 0.0f;
+    u.zoff = gfx_light_pass(s) && prim == GFX_TRIS ? (float)(s->depth_write == LIGHT_AWAY ? LIGHT_AWAY_OFFSET : GFX_LIGHT_DEPTH_OFFSET) / 16777216.0f : 0.0f;
     u.aref = (float)s->alpha_ref;
     u.fog[0] = ((s->fog_color >> 16) & 255) / 255.0f; u.fog[1] = ((s->fog_color >> 8) & 255) / 255.0f; u.fog[2] = (s->fog_color & 255) / 255.0f; u.fog[3] = beam == 2 ? 0.38f : V.fog;
     if (beam == 1) {                     /* the darker the night, the more a lamp is over it; and white light is white on a road that the night tints */
@@ -994,14 +994,6 @@ static int is_lamp(const GfxState *s, int prim, const GfxVertex *v, uint32_t n) 
     if (s->depth_test ? s->blend_fn != GFX_BLEND_ADD : V.ndone || V.tested || n != 6 || s->blend_fn > GFX_BLEND_ADD || SDL_fabsf(v[0].x - v[1].x) + SDL_fabsf(v[0].x - v[2].x) > (float)V.W * 0.5f) return 0;
     for (i = 0; i + 2 < n; i += 3) if (v[i].rhw != v[i + 1].rhw || v[i].rhw != v[i + 2].rhw) return 0;
     return 1;
-}
-
-/* A headlight's light on a surface: added to it, and its corners' rhw are the lamp's, not the viewer's. */
-static int is_beam(const GfxState *s, int prim, const GfxVertex *v, uint32_t n) {
-    uint32_t i, off = 0;
-    if (prim != GFX_TRIS || !gfx_light_pass(s) || s->tex <= 0) return 0;
-    for (i = 0; i < n; i++) off += SDL_fabsf(1.0f - 0.8f * v[i].rhw - v[i].z) > 0.004f;
-    return off * 2 > n;
 }
 
 /* How bright the surfaces are that headlights fall on, without them: a lamp counts for more the darker it is. The

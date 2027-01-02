@@ -314,7 +314,7 @@ static void draw(const Cmd *c) {
     } else glDisable(GL_BLEND);
     if (s->depth_test) { glEnable(GL_DEPTH_TEST); glDepthFunc(CMP[s->depth_func & 7]); glDepthMask(s->depth_write && !gfx_light_pass(s) ? GL_TRUE : GL_FALSE); }
     else glDisable(GL_DEPTH_TEST);
-    if (gfx_light_pass(s)) { glEnable(GL_POLYGON_OFFSET_FILL); glPolygonOffset(-(float)GFX_LIGHT_DEPTH_SLOPE, -(float)GFX_LIGHT_DEPTH_OFFSET); }   /* gfx.h */
+    if (gfx_light_pass(s)) { glEnable(GL_POLYGON_OFFSET_FILL); if (s->depth_write == LIGHT_AWAY) glPolygonOffset(0, -(float)LIGHT_AWAY_OFFSET); else glPolygonOffset(-(float)GFX_LIGHT_DEPTH_SLOPE, -(float)GFX_LIGHT_DEPTH_OFFSET); }   /* gfx.h */
     else glDisable(GL_POLYGON_OFFSET_FILL);
     glUniform1i(G.u_textured, textured);
     if (textured) { glBindTexture(GL_TEXTURE_2D, G.tex[s->tex]); tex_params(s->tex, s); }
@@ -820,9 +820,11 @@ void gfx_open(uint32_t *width, uint32_t *height) {
 
 void gfx_close(void) {}
 
+static int g_large = 1;                  /* the viewport is a player's, not the mirror's */
 void gfx_viewport(int x0, int y0, int x1, int y1) {
     Cmd *c = cmd(C_VIEWPORT);
     c->i[0] = x0; c->i[1] = y0; c->i[2] = x1; c->i[3] = y1;
+    g_large = (x1 - x0) * 2 > (int)G.TW;
     push(c);
 }
 
@@ -861,7 +863,7 @@ static void view_send(void) {
     push(c);
 }
 
-void gfx_draw(const GfxState *s, int prim, const GfxVertex *v, uint32_t n) {
+static void draw_cmd(const GfxState *s, int prim, const GfxVertex *v, uint32_t n) {
     Cmd *c = cmd(C_DRAW);
     c->st = *s;
     c->u = rt_race_display != 0;
@@ -887,6 +889,35 @@ void gfx_draw(const GfxState *s, int prim, const GfxVertex *v, uint32_t n) {
         }
     }
     push(c);
+}
+
+/* Lights are drawn a little nearer than what they fall on (gfx.h). A headlight also falls on the far side of ridges,
+ * banks and the road's edges, which is hidden, and there that let it show past the edge: as a line of light. So what
+ * faces away is drawn apart, hardly nearer. Which way round that is, most of the lights say: it is the other one in
+ * the mirror and on mirrored tracks. */
+void gfx_draw(const GfxState *s, int prim, const GfxVertex *v, uint32_t n) {
+    static GfxVertex part[2][3072];
+    static float way[2];
+    if (rt_race_display && n <= 3072 && is_beam(s, prim, v, n)) {
+        float *w = &way[g_large];
+        uint32_t i, k[2] = {0, 0};
+        for (i = 0; i + 2 < n; i += 3) {
+            const float a = (v[i + 1].x - v[i].x) * (v[i + 2].y - v[i].y) - (v[i + 2].x - v[i].x) * (v[i + 1].y - v[i].y);
+            const int flat = v[i].rhw == v[i + 1].rhw && v[i].rhw == v[i + 2].rhw;       /* a lamp's own glow */
+            int away;
+            if (!flat) *w = SDL_clamp(*w + (a > 0 ? 1.0f : -1.0f), -3000.0f, 3000.0f);
+            away = !flat && a * *w < 0 && SDL_fabsf(*w) > 200.0f;
+            memcpy(part[away] + k[away], v + i, 3 * sizeof *v); k[away] += 3;
+        }
+        if (k[1]) {
+            GfxState t = *s;
+            t.depth_write = LIGHT_AWAY;
+            if (k[0]) draw_cmd(s, prim, part[0], k[0]);
+            draw_cmd(&t, prim, part[1], k[1]);
+            return;
+        }
+    }
+    draw_cmd(s, prim, v, n);
 }
 
 void gfx_present(int vsync) {

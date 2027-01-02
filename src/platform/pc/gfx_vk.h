@@ -39,4 +39,17 @@ typedef struct VkHooks {
 void vk_present(int vsync, int r[4], const VkHooks *h);
 void vk_read_picture(uint32_t *argb);    /* inside picture(): top row first */
 void vk_fill(int x, int y, int w, int h, uint32_t argb);      /* inside overlay(): window pixels, from the top left */
+/* A headlight's light on a surface: added to it, and its corners' rhw are the lamp's, not the viewer's. */
+static inline int is_beam(const GfxState *s, int prim, const GfxVertex *v, uint32_t n) {
+    uint32_t i, off = 0;
+    if (prim != GFX_TRIS || !gfx_light_pass(s) || s->tex <= 0) return 0;
+    for (i = 0; i < n; i++) off += SDL_fabsf(1.0f - 0.8f * v[i].rhw - v[i].z) > 0.004f;
+    return off * 2 > n;
+}
+
+/* depth_write of a light pass, which never writes depth: the light falls on what faces away from the viewer
+ * (gfx_draw), and is drawn this many steps nearer and not more for a slope. */
+#define LIGHT_AWAY 2
+#define LIGHT_AWAY_OFFSET 24
+
 #endif
