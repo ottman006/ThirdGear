@@ -4,7 +4,8 @@
 set -eu
 cd "$(dirname "$0")"
 echo "/* made by shaders/make.sh */" > game_spv.h
-for f in game.vert game.frag post.vert glow.frag look.frag; do
+for f in game.vert game.frag post.vert glow.frag look.frag shade.frag smooth.frag; do
     n=spv_$(echo "$f" | tr . _)
     glslangValidator -V --target-env vulkan1.0 --vn "$n" -o tmp.h "$f"; cat tmp.h >> game_spv.h; rm tmp.h
 done
+glslangValidator -V --target-env vulkan1.0 -DMS=1 --vn spv_shade_ms_frag -o tmp.h shade.frag; cat tmp.h >> game_spv.h; rm tmp.h

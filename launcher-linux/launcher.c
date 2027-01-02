@@ -38,7 +38,7 @@
 #define GREEN 0x8EE28AFFu
 #define PATCH_URL "https://veg.by/en/projects/nfs3/"
 
-enum { S_HOME, S_FIRST, S_BROWSE, S_SETUP, S_FAILED, S_GFX, S_CTRL, S_TEST, S_FOLDER, S_MUSIC, S_START, S_WHERE, S_UPDATE, S_MEET, S_ENTRY, S_CHEATS };
+enum { S_HOME, S_FIRST, S_BROWSE, S_SETUP, S_FAILED, S_GFX, S_CTRL, S_TEST, S_FOLDER, S_MUSIC, S_START, S_WHERE, S_UPDATE, S_MEET, S_ENTRY, S_CHEATS, S_PACKS };
 static int screen = S_HOME, screen_after_browse;
 
 static char here[1024], assets[1100], kit[1100], game_exe[1100], self[1100];
@@ -483,22 +483,68 @@ static void ensure_port(void) {                    /* the game itself writes por
 }
 static int sure, asked, update_back = S_HOME;
 
+/* texture packs: each a folder in Textures. What the game's own pictures are saved to is not one. */
+#define SAVED_DIR "Saved from the game"
+static Opt pack[41];
+static char pack_s[40][60];
+static int npack, npic;
+static void tex_dir(char *b, size_t n) { snprintf(b, n, "%s/Textures", base); }
+static void packs_list(void) {
+    char p[1200], q[1500];
+    DIR *d;
+    struct dirent *e;
+    pack[0].v = ""; pack[0].name = "Off"; npack = 1; npic = 0;
+    tex_dir(p, sizeof p); mkdir(p, 0755);
+    if (!(d = opendir(p))) return;
+    while ((e = readdir(d)) && npack < 41) {
+        snprintf(q, sizeof q, "%s/%s", p, e->d_name);
+        if (e->d_name[0] == '.' || strlen(e->d_name) >= sizeof pack_s[0] || !strcmp(e->d_name, SAVED_DIR) || !is_dir(q)) continue;
+        snprintf(pack_s[npack - 1], sizeof pack_s[0], "%s", e->d_name);
+        pack[npack].v = pack[npack].name = pack_s[npack - 1]; npack++;
+    }
+    closedir(d);
+    snprintf(q, sizeof q, "%s/" SAVED_DIR, p);
+    if ((d = opendir(q))) { while ((e = readdir(d))) npic += e->d_name[0] != '.'; closedir(d); }
+}
+static const char *pack_now(void) { const char *v = conf_get(&port, "texture_pack", ""); return *v ? v : "None"; }
+static void scr_packs(void) {
+    char t[160], p[1200];
+    float y;
+    page_begin("Texture packs");
+    if (npack > 1) choice(&port, "Use this pack", "texture_pack", "", pack, npack, "From the next start of the game. Large packs make races take longer to load.");
+    else row("Use this pack", "None yet", "A pack is a folder. Put it in the Textures folder, then open this page again.", 0);
+    if (row("Textures folder", "Open", "Packs go in here, a folder each.", 0)) { tex_dir(p, sizeof p); mkdir(p, 0755); run_desktop("xdg-open", p); }
+    CHOICE(&port, "Save the game's textures", "texture_save", "0", "For making a pack: writes each texture that you see in the game to the Textures folder. Switch it off when you have them.", ONOFF);
+    y = row_y + 14;
+    text(F_BOLD, 16, PX + 18, y, AMBER, "Making a pack"); y += 28;
+    y += text_wrap(F_TEXT, 16, PX + 18, y, PW - 40, SOFT, "1. Switch on Save the game's textures, and drive the tracks and cars you want to change.") + 6;
+    y += text_wrap(F_TEXT, 16, PX + 18, y, PW - 40, SOFT, "2. In the Textures folder, make a folder with your pack's name. Copy pictures from \"" SAVED_DIR "\" into it and make them better. Any size up to 4096 works. Keep the first 16 characters of their names.") + 6;
+    y += text_wrap(F_TEXT, 16, PX + 18, y, PW - 40, SOFT, "3. Share only pictures you made yourself. The game's own belong to EA.") + 12;
+    if (npic) { snprintf(t, sizeof t, "%d textures saved so far", npic); text(F_BOLD, 16, PX + 18, y, GREEN, t); }
+    page_end();
+}
+
 static void scr_gfx(void) {
     page_begin("Graphics and sound");
     choice(&port, "Resolution", "resolution", "auto", res, nres, "How sharp races are. A lower one runs faster on weak graphics.");
-    CHOICE(&port, "Graphics engine", "renderer", "opengl", "Vulkan is new, and has the glow and the colors below. Without those the two look the same. Where it does not start, OpenGL takes over.", {"opengl", "OpenGL"}, {"vulkan", "Vulkan (new)"});
+    CHOICE(&port, "Graphics engine", "renderer", "opengl", "Vulkan is new, and has the glow, colors, shading and lighting below. Without those the two look the same. Where it does not start, OpenGL takes over.", {"opengl", "OpenGL"}, {"vulkan", "Vulkan (new)"});
     CHOICE(&port, "Full screen", "fullscreen", "0", "Start in full screen. Alt+Enter switches while you play.", ONOFF);
     CHOICE(&port, "Picture shape", "aspect", "16:9", "Widescreen shows more to the sides. 4:3 is the original picture.", {"16:9", "Widescreen"}, {"4:3", "Original 4:3"});
     CHOICE(&port, "Edge smoothing", "antialias", "4", "Smooths jagged edges. Turn it down if races are not smooth.", {"0", "Off"}, {"2", "2x"}, {"4", "4x"}, {"8", "8x"});
     CHOICE(&port, "Road sharpness", "anisotropy", "16", "Keeps the road sharp in the distance.", {"1", "Lowest"}, {"2", "2x"}, {"4", "4x"}, {"8", "8x"}, {"16", "Highest"});
-    CHOICE(&port, "Supersampling", "supersample", "1", "Draws the game larger and shrinks it to your screen: cleaner fences, wires and trees. Needs a strong graphics card. Try Edge smoothing at 2x with it.", {"1", "Off"}, {"1.5", "1.5x"}, {"2", "2x"});
+    CHOICE(&port, "Supersampling", "supersample", "1", "Cleaner fences, wires and trees, but VERY heavy on the graphics card: 1.5x is twice the work, 2x four times. If the game slows down, turn this off first.", {"1", "Off"}, {"1.5", "1.5x"}, {"2", "2x"});
     if (!strcasecmp(conf_get(&port, "renderer", "opengl"), "vulkan")) {
         CHOICE(&port, "Glow", "glow", "off", "Headlights, tail lights, police lights, street lamps and the sun glow.", {"off", "Off"}, {"soft", "Soft"}, {"strong", "Strong"});
         CHOICE(&port, "Colors", "colors", "original", "While you drive, F10 or pressing the right stick in goes to the next one.", {"original", "Original"}, {"vivid", "Vivid"}, {"sunset", "Warm sunset"});
+        CHOICE(&port, "Contact shading", "contact_shading", "off", "Darkens where cars meet the road and trees the ground, so that they do not seem to float.", {"off", "Off"}, {"soft", "Soft"}, {"strong", "Strong"});
+        CHOICE(&port, "Fog and headlights", "lighting", "original", "Smooth: fog fades evenly, and headlights light up the road itself. Best at night.", {"original", "Original"}, {"smooth", "Smooth"});
     } else {
         row("Glow", "Needs Vulkan", "Set Graphics engine to Vulkan to use this.", 0);
         row("Colors", "Needs Vulkan", "Set Graphics engine to Vulkan to use this.", 0);
+        row("Contact shading", "Needs Vulkan", "Set Graphics engine to Vulkan to use this.", 0);
+        row("Fog and headlights", "Needs Vulkan", "Set Graphics engine to Vulkan to use this.", 0);
     }
+    if (row("Texture packs", pack_now(), "Sharper pictures for roads, cars and scenery, made by players.", 0)) { packs_list(); screen = S_PACKS; return; }
     CHOICE(&port, "Smooth distance", "mipmaps", "1", "On stops far scenery from shimmering. Off is the original look.", ONOFF);
     CHOICE(&port, "FPS counter", "fps_counter", "0", "Shows frames per second and the graphics engine. F11 switches it while you play.", ONOFF);
     CHOICE(&port, "3D sound", "sound_3d", "1", "Lets you choose 3D sound in the game's own sound menu.", ONOFF);
@@ -1132,7 +1178,7 @@ static void open_all(void) {
     res_list();
 }
 static void game_run(void) {
-    char lib[1200], log[1200], over[1200], peers[1200];
+    char lib[1200], log[1200], over[1200], peers[1200], texs[1200];
     int st = 0, i;
     pid_t pid;
     Uint64 t0;
@@ -1140,7 +1186,7 @@ static void game_run(void) {
     play = 0;
     update_stop();
     setup_lib(lib, sizeof lib, built);
-    snprintf(log, sizeof log, "%s/nfs3.log", logs); snprintf(over, sizeof over, "%s/Menus", built); snprintf(peers, sizeof peers, "%s/players.txt", settings);
+    snprintf(log, sizeof log, "%s/nfs3.log", logs); snprintf(over, sizeof over, "%s/Menus", built); tex_dir(texs, sizeof texs); snprintf(peers, sizeof peers, "%s/players.txt", settings);
     meet_peers(peers);
     meet_playing(1);
     /* everything is let go of first: the game wants the controllers, the sound and the screen for itself */
@@ -1150,7 +1196,7 @@ static void game_run(void) {
     window_close();
     SDL_Quit();
     t0 = (Uint64)time(NULL);
-    if (!(pid = fork())) { execl(game_exe, game_exe, "--data", saves, "--settings", settings, "--log", log, "--overlay", over, "--peers", peers, "--gamelib", lib, root, (char *)NULL); _exit(127); }
+    if (!(pid = fork())) { execl(game_exe, game_exe, "--data", saves, "--settings", settings, "--log", log, "--overlay", over, "--textures", texs, "--peers", peers, "--gamelib", lib, root, (char *)NULL); _exit(127); }
     while (pid > 0 && waitpid(pid, &st, 0) < 0 && errno == EINTR) ;
     meet_playing(0);
     if (!back && WIFEXITED(st) && !WEXITSTATUS(st)) { meet_stop(); exit(0); }
@@ -1424,12 +1470,12 @@ int main(int argc, char **argv) {
             switch (s) {
             case S_HOME: scr_home(); break; case S_FIRST: scr_first(); break; case S_BROWSE: scr_browse(); break; case S_SETUP: scr_setup(); break;
             case S_FAILED: scr_failed(); break; case S_GFX: scr_gfx(); break; case S_CTRL: scr_ctrl(); break; case S_TEST: scr_test(); break;
-            case S_FOLDER: scr_folder(); break; case S_MUSIC: scr_music(); break; case S_START: scr_start(); break; case S_WHERE: scr_where(); break; case S_UPDATE: scr_update(); break; case S_MEET: scr_meet(); break; case S_ENTRY: scr_entry(); break; case S_CHEATS: scr_cheats(); break;
+            case S_FOLDER: scr_folder(); break; case S_MUSIC: scr_music(); break; case S_START: scr_start(); break; case S_WHERE: scr_where(); break; case S_UPDATE: scr_update(); break; case S_MEET: scr_meet(); break; case S_ENTRY: scr_entry(); break; case S_CHEATS: scr_cheats(); break; case S_PACKS: scr_packs(); break;
             }
             if (s == screen && nav & N_BACK) {
                 if (s == S_ENTRY) entry_close(0);
                 else if (s == S_GFX || s == S_CTRL || s == S_FOLDER || s == S_MEET || s == S_CHEATS) { screen = S_HOME; note[0] = 0; }
-                else if (s == S_MUSIC) { screen = S_GFX; note[0] = 0; }
+                else if (s == S_MUSIC || s == S_PACKS) { screen = S_GFX; note[0] = 0; }
                 else if (s == S_UPDATE) { Update u; update_poll(&u); if (u.state != U_LOADING && u.state != U_READY) { screen = update_back; news_y = 0; } }
             }
         }

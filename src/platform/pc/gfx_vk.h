@@ -6,16 +6,19 @@
 #include "gfx.h"
 
 /* 0: Vulkan cannot be used here, why is in err (nothing is left behind; the window can go). width, height and
- * samples are what was asked for and come back as what the card can do; less_w x less_h is tried when it is too much. */
-int vk_start(SDL_Window *win, uint32_t *width, uint32_t *height, uint32_t less_w, uint32_t less_h, int *samples, float *aniso, char *err, size_t errlen);
+ * samples are what was asked for and come back as what the card can do; less_w x less_h is tried when it is too much. soft: with
+ * smooth fog and headlights. */
+int vk_start(SDL_Window *win, uint32_t *width, uint32_t *height, uint32_t less_w, uint32_t less_h, int *samples, float *aniso, int soft, char *err, size_t errlen);
 
 void vk_target(uint32_t w, uint32_t h, int dx, int dy, int dw, int dh);
 void vk_viewport(int x0, int y0, int x1, int y1);
 void vk_clear(int x0, int y0, int x1, int y1, uint32_t color, int clear_color, int clear_depth);
 void vk_draw(const GfxState *s, int prim, const GfxVertex *v, uint32_t n);
-/* glow: 0 off, 1 soft, 2 strong; look: 0 original, 1 vivid, 2 warm sunset; race: what comes is a race, not menus */
-void vk_effects(int glow, int look, int race);
-void vk_tex_new(int id, uint32_t w, uint32_t h, uint32_t levels);
+/* glow, shade: 0 off, 1 soft, 2 strong; look: 0 original, 1 vivid, 2 warm sunset; fog: how dense it is, when it goes
+ * by distance alone, else 0 (used when vk_start was told soft); race: what comes is a race, not menus */
+void vk_effects(int glow, int look, int shade, float fog, int race);
+/* game_w x game_h: its size in the game; a texture pack's is larger */
+void vk_tex_new(int id, uint32_t w, uint32_t h, uint32_t levels, uint32_t game_w, uint32_t game_h);
 void vk_tex_upload(int id, uint32_t level, uint32_t w, uint32_t h, const uint32_t *argb);
 void vk_tex_free(int id);
 void vk_read(uint32_t *argb);            /* the surface drawn to, top row first */

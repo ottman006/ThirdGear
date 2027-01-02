@@ -1,3 +1,26 @@
+ThirdGear, version 1.8
+
+New, all off until you choose them (launcher, Graphics and sound)
+- Fog and headlights, Smooth: fog is worked out at every dot of the picture, and headlights light up
+  the road, rocks and trees in their own colors, where the game lays grey over them. Needs Vulkan.
+- Contact shading: darkens where cars meet the road and trees the ground. Soft or strong. Needs
+  Vulkan.
+- Texture packs: sharper pictures for roads, cars and scenery, made by players. Works in both
+  engines. The Texture packs page can save the game's textures for making one, and says how. No
+  textures come with ThirdGear.
+
+Fixed
+- With Glow on, raindrops on the screen no longer glow.
+
+Changed
+- Supersampling says how heavy it is: 1.5x is about twice the work for the graphics card, 2x four
+  times. If the game slows down, turn it off first.
+
+Good to know
+- The smooth light and the contact shading are new and have not run on a real graphics card yet.
+- Large texture packs make races take longer to load, and use graphics memory.
+
+
 ThirdGear, version 1.7
 
 New, all off until you choose them (launcher, Graphics and sound)

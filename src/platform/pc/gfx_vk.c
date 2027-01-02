@@ -18,6 +18,11 @@
  * viewer, added to the picture (is_lamp). They leave how strong they are in the picture's alpha, which is otherwise
  * not used, and whatever is drawn in front of them takes it away again.
  *
+ * Contact shading (shade) is worked out from the depth buffer in scene_done. Smooth light (soft) is chosen at the
+ * start, because main then holds numbers finer and larger than 8 bits: fog is worked out at each pixel, and a
+ * headlight's light multiplies the surface it falls on, which keeps the road's texture in it, where the game adds
+ * grey. Such light is known by its corners: they have the lamp's rhw, which does not go with their depth (is_beam).
+ *
  * For tests: NFS3_VK_CPU=1 allows a processor-drawn Vulkan, NFS3_VK_D32=1 takes the depth format AMD cards have. */
 #define VK_NO_PROTOTYPES
 #include <SDL3/SDL.h>
@@ -67,6 +72,7 @@ typedef struct Image { VkImage img; VkImageView view; Mem mem; uint32_t w, h, le
 typedef struct TexSet { uint32_t key; VkDescriptorSet set; VkDescriptorPool pool; } TexSet;
 typedef struct Tex {
     Image im;
+    uint32_t gw, gh;                     /* the size that the game gave it: a texture pack's is larger */
     int live, made, automip;
     uint64_t used;                       /* the last recording (V.serial) that drew with it */
     TexSet *sets; int nsets, asets;
@@ -87,10 +93,11 @@ typedef struct Frame {
     Junk *junk; int njunk, ajunk;
 } Frame;
 
-typedef struct Target { Image color, depth; VkFramebuffer fb; uint32_t w, h; int ms; } Target;
+typedef struct Target { Image color, depth; VkFramebuffer fb; uint32_t w, h; int ms, main; } Target;     /* main: the kind of pass */
 
 typedef struct Push { float sx, sy, zoff, aref, fog[4]; } Push;
 #define GLOWS 6
+#define GAIN 0.40f
 typedef struct Glow { Image im; VkFramebuffer fb; VkDescriptorSet set; uint32_t w, h; } Glow;
 typedef struct Pipe { uint32_t key; VkPipeline p; } Pipe;
 
@@ -110,7 +117,7 @@ static struct {
     uint32_t W, H;
     Block *blocks;
     /* fixed */
-    VkRenderPass pass[2][4];             /* [anti-aliased][bit 0: colour cleared at the start, bit 1: depth] */
+    VkRenderPass pass[2][4];             /* [main][bit 0: colour cleared at the start, bit 1: depth] */
     VkDescriptorSetLayout dsl;
     VkPipelineLayout pl;
     VkShaderModule vs, fs;
@@ -120,6 +127,7 @@ static struct {
     /* surfaces */
     Target main, small;
     Image picture;                       /* W x H, one sample: resolved, or the mode-sized surface scaled */
+    Image plain;                         /* soft: the same in 8 bits, to be read */
     Tex screen;                          /* what the processor writes to the surface goes through this */
     Tex white;
     int is_small, dx, dy, dw, dh;
@@ -135,14 +143,20 @@ static struct {
     Image *out;                          /* in vk_present: the finished picture */
     VkBuffer rb; VkDeviceMemory rbm; uint8_t *rbp; VkDeviceSize rbs; int rb_coherent;      /* reading back */
     /* effects */
-    int glow, look, race;                /* what is wanted (vk_effects) */
+    int glow, look, race, shade, soft;   /* what is wanted (vk_effects) */
+    VkFormat fmt;                        /* main's and picture's */
+    float fog;                           /* how dense it is where a draw has it worked out here, else 0 */
+    double ground[3]; uint32_t ground_n;
+    double light_sum[3]; uint32_t light_n; float light[3];     /* how bright the scene's corners are, in each colour: this frame's so far, and lately */
     int tested, lamps;                   /* in the scene being drawn: draws with a depth test, and of lights */
     int scene[4], done_at[8][4], ndone;  /* where it is drawn; those finished in this frame */
     VkRenderPass glow_pass[2];           /* [1]: added to what is there */
     VkPipelineLayout post_pl;
-    VkShaderModule post_vs, glow_fs, look_fs;
-    VkPipeline glow_pipe[3], look_pipe[3][2];
-    VkDescriptorSet picture_set;
+    VkShaderModule post_vs, glow_fs, look_fs, shade_fs, smooth_fs;
+    VkPipeline glow_pipe[5], look_pipe[3][2][2];        /* glow_pipe[3], [4]: the shading and its smoothing */
+    int can_shade;
+    VkDescriptorSet picture_set, depth_set;
+    Glow sh[2];
     Glow g[GLOWS];
     /* window */
     VkSwapchainKHR sc;
@@ -272,6 +286,7 @@ static void use_of(VkImageLayout l, VkPipelineStageFlags *st, VkAccessFlags *ac)
         *ac = VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_READ_BIT | VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT; break;
     case VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL: *st = VK_PIPELINE_STAGE_TRANSFER_BIT; *ac = VK_ACCESS_TRANSFER_READ_BIT; break;
     case VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL: *st = VK_PIPELINE_STAGE_TRANSFER_BIT; *ac = VK_ACCESS_TRANSFER_WRITE_BIT; break;
+    case VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL:
     case VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL: *st = VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT; *ac = VK_ACCESS_SHADER_READ_BIT; break;
     case VK_IMAGE_LAYOUT_PRESENT_SRC_KHR: *st = VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT; *ac = 0; break;
     default: *st = VK_PIPELINE_STAGE_TRANSFER_BIT; *ac = 0; break;      /* undefined; for the window's image: where its semaphore is waited for */
@@ -406,7 +421,7 @@ static void pass_begin(void) {
     memset(cv, 0, sizeof cv);
     memcpy(cv[0].color.float32, V.pend_color, sizeof V.pend_color);
     cv[1].depthStencil.depth = 1.0f;
-    bi.renderPass = V.pass[t->ms][V.pend & 3]; bi.framebuffer = t->fb;
+    bi.renderPass = V.pass[t->main][V.pend & 3]; bi.framebuffer = t->fb;
     bi.renderArea.extent.width = t->w; bi.renderArea.extent.height = t->h;
     bi.clearValueCount = 2; bi.pClearValues = cv;
     vkCmdBeginRenderPass(V.f->cb, &bi, VK_SUBPASS_CONTENTS_INLINE);
@@ -432,7 +447,7 @@ static int passes_make(void) {
             VkSubpassDependency d;
             VkRenderPassCreateInfo ci = {VK_STRUCTURE_TYPE_RENDER_PASS_CREATE_INFO};
             memset(a, 0, sizeof a); memset(&sp, 0, sizeof sp); memset(&d, 0, sizeof d);
-            a[0].format = COLOR_FMT; a[1].format = V.depth_fmt;
+            a[0].format = ms ? V.fmt : COLOR_FMT; a[1].format = V.depth_fmt;
             a[0].samples = a[1].samples = ms ? V.samples : VK_SAMPLE_COUNT_1_BIT;
             a[0].loadOp = c & 1 ? VK_ATTACHMENT_LOAD_OP_CLEAR : VK_ATTACHMENT_LOAD_OP_LOAD;
             a[1].loadOp = c & 2 ? VK_ATTACHMENT_LOAD_OP_CLEAR : VK_ATTACHMENT_LOAD_OP_LOAD;
@@ -456,17 +471,17 @@ static VkImageAspectFlags depth_aspect(void) {
     return VK_IMAGE_ASPECT_DEPTH_BIT | (V.depth_fmt == VK_FORMAT_D24_UNORM_S8_UINT ? VK_IMAGE_ASPECT_STENCIL_BIT : 0);
 }
 
-static int target_make(Target *t, uint32_t w, uint32_t h, int ms) {
-    const VkSampleCountFlagBits s = ms ? V.samples : VK_SAMPLE_COUNT_1_BIT;
+static int target_make(Target *t, uint32_t w, uint32_t h, int main) {
+    const VkSampleCountFlagBits s = main ? V.samples : VK_SAMPLE_COUNT_1_BIT;
     VkFramebufferCreateInfo fi = {VK_STRUCTURE_TYPE_FRAMEBUFFER_CREATE_INFO};
     VkImageView v[2];
     memset(t, 0, sizeof *t);
-    if (!image_make(&t->color, w, h, 1, COLOR_FMT, s, VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT, COLOR)) return 0;
-    if (!image_make(&t->depth, w, h, 1, V.depth_fmt, s, VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT, VK_IMAGE_ASPECT_DEPTH_BIT)) { image_kill(&t->color); return 0; }
+    if (!image_make(&t->color, w, h, 1, main ? V.fmt : COLOR_FMT, s, VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT, COLOR)) return 0;
+    if (!image_make(&t->depth, w, h, 1, V.depth_fmt, s, VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT | (main && V.can_shade ? VK_IMAGE_USAGE_SAMPLED_BIT : 0), VK_IMAGE_ASPECT_DEPTH_BIT)) { image_kill(&t->color); return 0; }
     v[0] = t->color.view; v[1] = t->depth.view;
-    fi.renderPass = V.pass[ms][0]; fi.attachmentCount = 2; fi.pAttachments = v; fi.width = w; fi.height = h; fi.layers = 1;
+    fi.renderPass = V.pass[main][0]; fi.attachmentCount = 2; fi.pAttachments = v; fi.width = w; fi.height = h; fi.layers = 1;
     if (!good(vkCreateFramebuffer(V.dev, &fi, NULL, &t->fb), "framebuffer")) { image_kill(&t->color); image_kill(&t->depth); return 0; }
-    t->w = w; t->h = h; t->ms = ms;
+    t->w = w; t->h = h; t->main = main; t->ms = s != VK_SAMPLE_COUNT_1_BIT;
     return 1;
 }
 static void target_first(Target *t) {            /* its images ready for drawing; the next pass clears them */
@@ -557,9 +572,10 @@ static void tex_put(Tex *t, uint32_t level, uint32_t y, uint32_t w, uint32_t h, 
     turn(cb, t->im.img, COLOR, level, 1, L_DST, L_TEX);
 }
 
-void vk_tex_new(int id, uint32_t w, uint32_t h, uint32_t levels) {
+void vk_tex_new(int id, uint32_t w, uint32_t h, uint32_t levels, uint32_t game_w, uint32_t game_h) {
     Tex *t = &V.tex[id];
     tex_drop(t);
+    t->gw = game_w; t->gh = game_h;
     t->live = 1; t->automip = (levels & GFX_TEX_AUTOMIP) != 0;
     tex_make(t, w, h, levels & 0xFF);
 }
@@ -573,16 +589,16 @@ void vk_tex_upload(int id, uint32_t level, uint32_t w, uint32_t h, const uint32_
 void vk_tex_free(int id) { tex_drop(&V.tex[id]); V.tex[id].live = 0; }
 
 /* ---- drawing ------------------------------------------------------------------------ */
-static VkPipeline pipe_get(const GfxState *s, int prim, int textured, int lamp) {     /* lamp: 0 alpha as it comes, 1 nothing glows here, 2 a light */
-    const int ms = target()->ms, light = gfx_light_pass(s) && prim == GFX_TRIS, write = s->depth_test && s->depth_write && !gfx_light_pass(s);
+static VkPipeline pipe_get(const GfxState *s, int prim, int textured, int lamp, int fog, int beam) {     /* lamp: 0 alpha as it comes, 1 nothing glows here, 2 a light; fog, beam: as game.frag */
+    const int ms = target()->main, light = gfx_light_pass(s) && prim == GFX_TRIS, write = s->depth_test && s->depth_write && !gfx_light_pass(s);
     const int texop = textured ? (s->texop > 4 ? 4 : s->texop) : 0, func = s->depth_test ? s->depth_func & 7 : 7, afunc = s->alpha_test ? (s->alpha_func > 7 ? 7 : s->alpha_func) : 7;
     const uint32_t key = (uint32_t)(ms | prim << 1 | (s->blend ? 1 + (s->blend_fn & 3) : 0) << 3 | (s->depth_test != 0) << 6 | func << 7 | write << 10 | light << 11 |
-                                    textured << 12 | texop << 13 | (s->specular == 1) << 16 | (s->alpha_test == 1) << 17 | afunc << 18 | (s->fog == 1) << 21 | lamp << 22);
+                                    textured << 12 | texop << 13 | (s->specular == 1) << 16 | (s->alpha_test == 1) << 17 | afunc << 18 | fog << 21 | lamp << 23 | beam << 25);
     static const VkBlendFactor SRC[4] = {VK_BLEND_FACTOR_SRC_ALPHA, VK_BLEND_FACTOR_SRC_ALPHA, VK_BLEND_FACTOR_ZERO, VK_BLEND_FACTOR_DST_COLOR};
     static const VkBlendFactor DST[4] = {VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA, VK_BLEND_FACTOR_ONE, VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA, VK_BLEND_FACTOR_ZERO};
-    const int32_t spec[6] = {textured, texop, s->specular == 1, s->alpha_test == 1, afunc, s->fog == 1};
-    VkSpecializationMapEntry me[6];
-    VkSpecializationInfo sp = {6, me, sizeof spec, spec};
+    const int32_t spec[7] = {textured, texop, s->specular == 1, s->alpha_test == 1, afunc, fog, beam};
+    VkSpecializationMapEntry me[7];
+    VkSpecializationInfo sp = {7, me, sizeof spec, spec};
     VkPipelineShaderStageCreateInfo st[2];
     VkVertexInputBindingDescription vb = {0, sizeof(GfxVertex), VK_VERTEX_INPUT_RATE_VERTEX};
     const VkVertexInputAttributeDescription va[4] = {
@@ -606,7 +622,7 @@ static VkPipeline pipe_get(const GfxState *s, int prim, int textured, int lamp) 
     memmove(V.pipes + lo + 1, V.pipes + lo, (size_t)(V.npipes - lo) * sizeof *V.pipes);
     V.npipes++; V.pipes[lo].key = key; V.pipes[lo].p = VK_NULL_HANDLE;
 
-    for (i = 0; i < 6; i++) { me[i].constantID = (uint32_t)i; me[i].offset = (uint32_t)i * 4; me[i].size = 4; }
+    for (i = 0; i < 7; i++) { me[i].constantID = (uint32_t)i; me[i].offset = (uint32_t)i * 4; me[i].size = 4; }
     memset(st, 0, sizeof st); memset(&ba, 0, sizeof ba);
     st[0].sType = st[1].sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO;
     st[0].stage = VK_SHADER_STAGE_VERTEX_BIT; st[0].module = V.vs; st[0].pName = "main";
@@ -622,6 +638,7 @@ static VkPipeline pipe_get(const GfxState *s, int prim, int textured, int lamp) 
     ds.depthTestEnable = s->depth_test ? VK_TRUE : VK_FALSE; ds.depthWriteEnable = write ? VK_TRUE : VK_FALSE; ds.depthCompareOp = (VkCompareOp)func;    /* the same order as GFX_CMP_* */
     ba.blendEnable = s->blend ? VK_TRUE : VK_FALSE;
     ba.srcColorBlendFactor = ba.srcAlphaBlendFactor = SRC[s->blend_fn & 3]; ba.dstColorBlendFactor = ba.dstAlphaBlendFactor = DST[s->blend_fn & 3];
+    if (beam == 1) { ba.srcColorBlendFactor = VK_BLEND_FACTOR_DST_COLOR; ba.dstColorBlendFactor = VK_BLEND_FACTOR_ONE; }       /* so much more of what is there */
     if (lamp) {                          /* alpha holds the glow */
         const int f = s->blend ? s->blend_fn & 3 : -1;
         if (f < 0) { ba.blendEnable = VK_TRUE; ba.srcColorBlendFactor = VK_BLEND_FACTOR_ONE; ba.dstColorBlendFactor = VK_BLEND_FACTOR_ZERO; }
@@ -637,7 +654,16 @@ static VkPipeline pipe_get(const GfxState *s, int prim, int textured, int lamp) 
     return V.pipes[lo].p;
 }
 
-static void draw_with(const GfxState *s, int prim, const GfxVertex *v, uint32_t n, Tex *t, int lamp) {
+/* smoke, dust and drops: flat to the viewer and see-through. With contact shading on they leave the depth alone, or
+ * it would shade the air around them. */
+static int is_smoke(const GfxState *s, int prim, const GfxVertex *v, uint32_t n) {
+    uint32_t i;
+    if (prim != GFX_TRIS || !s->depth_test || !s->depth_write || !s->blend || s->blend_fn != GFX_BLEND_ALPHA || n < 3) return 0;
+    for (i = 0; i + 2 < n; i += 3) if (v[i].rhw != v[i + 1].rhw || v[i].rhw != v[i + 2].rhw) return 0;
+    return 1;
+}
+
+static void draw_with(const GfxState *s, int prim, const GfxVertex *v, uint32_t n, Tex *t, int lamp, int beam) {
     const Target *tg = target();
     VkPipeline p;
     VkDescriptorSet set;
@@ -647,7 +673,7 @@ static void draw_with(const GfxState *s, int prim, const GfxVertex *v, uint32_t 
     if (!n) return;
     memcpy(room((VkDeviceSize)n * sizeof *v, &buf, &at), v, n * sizeof *v);
     pass_begin();
-    p = pipe_get(s, prim, t != NULL, lamp);
+    p = pipe_get(s, prim, t != NULL, lamp, s->fog != 1 ? 0 : beam == 1 ? 0 : V.fog > 0 && !beam ? 2 : 1, beam);
     if (p != V.cur_pipe) { vkCmdBindPipeline(V.f->cb, VK_PIPELINE_BIND_POINT_GRAPHICS, p); V.cur_pipe = p; }
     if (t) t->used = V.serial; else t = &V.white;
     set = tex_set(t, s);
@@ -656,7 +682,12 @@ static void draw_with(const GfxState *s, int prim, const GfxVertex *v, uint32_t 
     u.sx = 2.0f / (float)tg->w; u.sy = 2.0f / (float)tg->h;
     u.zoff = gfx_light_pass(s) && prim == GFX_TRIS ? (float)GFX_LIGHT_DEPTH_OFFSET / 16777216.0f : 0.0f;
     u.aref = (float)s->alpha_ref;
-    u.fog[0] = ((s->fog_color >> 16) & 255) / 255.0f; u.fog[1] = ((s->fog_color >> 8) & 255) / 255.0f; u.fog[2] = (s->fog_color & 255) / 255.0f; u.fog[3] = 1;
+    u.fog[0] = ((s->fog_color >> 16) & 255) / 255.0f; u.fog[1] = ((s->fog_color >> 8) & 255) / 255.0f; u.fog[2] = (s->fog_color & 255) / 255.0f; u.fog[3] = beam == 2 ? 0.38f : V.fog;
+    if (beam == 1) {                     /* the darker the night, the more a lamp is over it; and white light is white on a road that the night tints */
+        int i;
+        const float g = SDL_max(V.light[0] * 0.3f + V.light[1] * 0.59f + V.light[2] * 0.11f, 0.02f), l = GAIN * SDL_powf(g, -0.8f);
+        for (i = 0; i < 3; i++) u.fog[i] = SDL_min(l / (g * 0.28f + SDL_max(V.light[i], 0.02f) * 0.72f), 60.0f);       /* most of the way: the ground is not tinted alike everywhere */
+    }
     if (!V.push_ok || memcmp(&u, &V.cur_push, sizeof u)) {
         vkCmdPushConstants(V.f->cb, V.pl, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof u, &u);
         V.cur_push = u; V.push_ok = 1;
@@ -664,16 +695,15 @@ static void draw_with(const GfxState *s, int prim, const GfxVertex *v, uint32_t 
     vkCmdDraw(V.f->cb, n, 1, (uint32_t)(at / sizeof *v), 0);       /* room() gives multiples of a corner's 32 bytes */
 }
 
-static void resolve(void);
-static void blit(const Image *src, VkImage dst, int x, int y, int w, int h);
+static void main_to_picture(void);
 
 /* ---- effects ------------------------------------------------------------------------ */
 typedef struct PostPush { float tx, ty, amount, look, area[4]; } PostPush;
 
-static int post_pipe(VkPipeline *p, VkShaderModule fs, int a, int b, VkRenderPass pass, VkSampleCountFlagBits samples, int add, int depth) {
-    const int32_t spec[2] = {a, b};
-    const VkSpecializationMapEntry me[2] = {{0, 0, 4}, {1, 4, 4}};
-    const VkSpecializationInfo sp = {2, me, sizeof spec, spec};
+static int post_pipe(VkPipeline *p, VkShaderModule fs, int a, int b, int c, VkRenderPass pass, VkSampleCountFlagBits samples, int add, int depth) {
+    const int32_t spec[3] = {a, b, c};
+    const VkSpecializationMapEntry me[3] = {{0, 0, 4}, {1, 4, 4}, {2, 8, 4}};
+    const VkSpecializationInfo sp = {3, me, sizeof spec, spec};
     VkPipelineShaderStageCreateInfo st[2];
     VkPipelineVertexInputStateCreateInfo vi = {VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO};
     VkPipelineInputAssemblyStateCreateInfo ia = {VK_STRUCTURE_TYPE_PIPELINE_INPUT_ASSEMBLY_STATE_CREATE_INFO};
@@ -700,9 +730,9 @@ static int post_pipe(VkPipeline *p, VkShaderModule fs, int a, int b, VkRenderPas
     return good(vkCreateGraphicsPipelines(V.dev, VK_NULL_HANDLE, 1, &ci, NULL, p), "effects");
 }
 
-static int post_set(VkDescriptorPool pool, VkDescriptorSet *set, VkImageView view) {
+static int post_set(VkDescriptorPool pool, VkDescriptorSet *set, VkImageView view, int depth) {
     VkDescriptorSetAllocateInfo ai = {VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO};
-    VkDescriptorImageInfo ii = {sampler(1, GFX_ADDR_CLAMP, 0, 0), view, L_TEX};
+    VkDescriptorImageInfo ii = {sampler(!depth, GFX_ADDR_CLAMP, 0, 0), view, depth ? VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL : L_TEX};
     VkWriteDescriptorSet w = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET};
     ai.descriptorPool = pool; ai.descriptorSetCount = 1; ai.pSetLayouts = &V.dsl;
     if (!good(vkAllocateDescriptorSets(V.dev, &ai, set), "effects")) return 0;
@@ -711,24 +741,37 @@ static int post_set(VkDescriptorPool pool, VkDescriptorSet *set, VkImageView vie
     return 1;
 }
 
+static int glow_make(Glow *g, VkDescriptorPool pool, uint32_t w, uint32_t h) {
+    VkFramebufferCreateInfo fi = {VK_STRUCTURE_TYPE_FRAMEBUFFER_CREATE_INFO};
+    if (!image_make(&g->im, w, h, 1, VK_FORMAT_R16G16B16A16_SFLOAT, VK_SAMPLE_COUNT_1_BIT, VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT, COLOR)) return 0;
+    g->w = w; g->h = h;
+    fi.renderPass = V.glow_pass[0]; fi.attachmentCount = 1; fi.pAttachments = &g->im.view; fi.width = w; fi.height = h; fi.layers = 1;
+    if (!good(vkCreateFramebuffer(V.dev, &fi, NULL, &g->fb), "effects") || !post_set(pool, &g->set, g->im.view, 0)) return 0;
+    turn(V.f->cb, g->im.img, COLOR, 0, 1, L_NEW, L_TEX);
+    return 1;
+}
+
 /* all that the effects need, when the renderer starts */
 static int post_make(void) {
     const VkFormat fmt = VK_FORMAT_R16G16B16A16_SFLOAT;
-    VkDescriptorSetLayout dsl[2];
+    VkDescriptorSetLayout dsl[3];
     VkPushConstantRange pr = {VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof(PostPush)};
     VkPipelineLayoutCreateInfo pi = {VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO};
     VkShaderModuleCreateInfo mi = {VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO};
-    VkDescriptorPoolSize ps = {VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, GLOWS + 1};
+    VkDescriptorPoolSize ps = {VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, GLOWS + 4};
     VkDescriptorPoolCreateInfo dpi = {VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO};
     VkDescriptorPool pool;
     uint32_t w = V.W, h = V.H;
     int i, k;
-    dsl[0] = dsl[1] = V.dsl;
-    pi.setLayoutCount = 2; pi.pSetLayouts = dsl; pi.pushConstantRangeCount = 1; pi.pPushConstantRanges = &pr;
+    dsl[0] = dsl[1] = dsl[2] = V.dsl;
+    pi.setLayoutCount = 3; pi.pSetLayouts = dsl; pi.pushConstantRangeCount = 1; pi.pPushConstantRanges = &pr;
     if (!good(vkCreatePipelineLayout(V.dev, &pi, NULL, &V.post_pl), "effects")) return 0;
     mi.codeSize = sizeof spv_post_vert; mi.pCode = spv_post_vert; if (!good(vkCreateShaderModule(V.dev, &mi, NULL, &V.post_vs), "effects")) return 0;
     mi.codeSize = sizeof spv_glow_frag; mi.pCode = spv_glow_frag; if (!good(vkCreateShaderModule(V.dev, &mi, NULL, &V.glow_fs), "effects")) return 0;
     mi.codeSize = sizeof spv_look_frag; mi.pCode = spv_look_frag; if (!good(vkCreateShaderModule(V.dev, &mi, NULL, &V.look_fs), "effects")) return 0;
+    if (V.main.ms) { mi.codeSize = sizeof spv_shade_ms_frag; mi.pCode = spv_shade_ms_frag; } else { mi.codeSize = sizeof spv_shade_frag; mi.pCode = spv_shade_frag; }
+    if (!good(vkCreateShaderModule(V.dev, &mi, NULL, &V.shade_fs), "effects")) return 0;
+    mi.codeSize = sizeof spv_smooth_frag; mi.pCode = spv_smooth_frag; if (!good(vkCreateShaderModule(V.dev, &mi, NULL, &V.smooth_fs), "effects")) return 0;
     for (i = 0; i < 2; i++) {
         VkAttachmentDescription a;
         VkAttachmentReference rc = {0, L_ATT};
@@ -749,30 +792,26 @@ static int post_make(void) {
         ci.attachmentCount = 1; ci.pAttachments = &a; ci.subpassCount = 1; ci.pSubpasses = &sp; ci.dependencyCount = 2; ci.pDependencies = d;
         if (!good(vkCreateRenderPass(V.dev, &ci, NULL, &V.glow_pass[i]), "effects")) return 0;
     }
-    for (i = 0; i < 3; i++) if (!post_pipe(&V.glow_pipe[i], V.glow_fs, i, 0, V.glow_pass[i == 2], VK_SAMPLE_COUNT_1_BIT, i == 2, 0)) return 0;
+    for (i = 0; i < 3; i++) if (!post_pipe(&V.glow_pipe[i], V.glow_fs, i, 0, 0, V.glow_pass[i == 2], VK_SAMPLE_COUNT_1_BIT, i == 2, 0)) return 0;
     for (i = 0; i < 3; i++)
-        for (k = 0; k < 2; k++)
-            if ((i || k) && !post_pipe(&V.look_pipe[i][k], V.look_fs, i, k, V.pass[V.main.ms][0], V.samples, 0, 1)) return 0;
-    dpi.maxSets = GLOWS + 1; dpi.poolSizeCount = 1; dpi.pPoolSizes = &ps;
-    if (!good(vkCreateDescriptorPool(V.dev, &dpi, NULL, &pool), "effects") || !post_set(pool, &V.picture_set, V.picture.view)) return 0;
+        for (k = 0; k < 4; k++)
+            if (!post_pipe(&V.look_pipe[i][k & 1][k >> 1], V.look_fs, i, k & 1, k >> 1, V.pass[1][0], V.samples, 0, 1)) return 0;
+    if (!post_pipe(&V.glow_pipe[3], V.shade_fs, 0, 0, 0, V.glow_pass[0], VK_SAMPLE_COUNT_1_BIT, 0, 0) ||
+        !post_pipe(&V.glow_pipe[4], V.smooth_fs, 0, 0, 0, V.glow_pass[0], VK_SAMPLE_COUNT_1_BIT, 0, 0)) return 0;
+    dpi.maxSets = GLOWS + 4; dpi.poolSizeCount = 1; dpi.pPoolSizes = &ps;
+    if (!good(vkCreateDescriptorPool(V.dev, &dpi, NULL, &pool), "effects") || !post_set(pool, &V.picture_set, V.picture.view, 0)) return 0;
+    if (V.can_shade && !post_set(pool, &V.depth_set, V.main.depth.view, 1)) return 0;
+    for (i = 0; i < 2; i++) if (!glow_make(&V.sh[i], pool, (V.W + 1) / 2, (V.H + 1) / 2)) return 0;
     do { w = (w + 1) / 2; h = (h + 1) / 2; } while (h > 800);          /* as wide on the screen at every resolution, and never much work */
-    for (i = 0; i < GLOWS; i++, w = SDL_max((w + 1) / 2, 1u), h = SDL_max((h + 1) / 2, 1u)) {
-        VkFramebufferCreateInfo fi = {VK_STRUCTURE_TYPE_FRAMEBUFFER_CREATE_INFO};
-        Glow *g = &V.g[i];
-        if (!image_make(&g->im, w, h, 1, fmt, VK_SAMPLE_COUNT_1_BIT, VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT, COLOR)) return 0;
-        g->w = w; g->h = h;
-        fi.renderPass = V.glow_pass[0]; fi.attachmentCount = 1; fi.pAttachments = &g->im.view; fi.width = w; fi.height = h; fi.layers = 1;
-        if (!good(vkCreateFramebuffer(V.dev, &fi, NULL, &g->fb), "effects") || !post_set(pool, &g->set, g->im.view)) return 0;
-        turn(V.f->cb, g->im.img, COLOR, 0, 1, L_NEW, L_TEX);
-    }
+    for (i = 0; i < GLOWS; i++, w = SDL_max((w + 1) / 2, 1u), h = SDL_max((h + 1) / 2, 1u)) if (!glow_make(&V.g[i], pool, w, h)) return 0;
     return 1;
 }
 
-static void glow_step(int step, const Glow *to, VkDescriptorSet from, float tx, float ty, const float area[4]) {
+static void glow_step(int step, const Glow *to, VkDescriptorSet from, float tx, float ty, float amount, const float area[4]) {
     VkRenderPassBeginInfo bi = {VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO};
     VkViewport vp = {0, 0, (float)to->w, (float)to->h, 0, 1};
     VkRect2D sc = {{0, 0}, {to->w, to->h}};
-    PostPush u = {tx, ty, 0, 0, {area[0], area[1], area[2], area[3]}};
+    PostPush u = {tx, ty, amount, 0, {area[0], area[1], area[2], area[3]}};
     bi.renderPass = V.glow_pass[step == 2]; bi.framebuffer = to->fb; bi.renderArea = sc;
     vkCmdBeginRenderPass(V.f->cb, &bi, VK_SUBPASS_CONTENTS_INLINE);
     vkCmdBindPipeline(V.f->cb, VK_PIPELINE_BIND_POINT_GRAPHICS, V.glow_pipe[step]);
@@ -786,37 +825,36 @@ static void glow_step(int step, const Glow *to, VkDescriptorSet from, float tx, 
 /* the scene in V.scene is drawn; the gauges come next */
 static void scene_done(void) {
     const int *a = V.scene, large = (int64_t)(a[2] - a[0]) * (a[3] - a[1]) * 4 > (int64_t)V.W * V.H;
-    const int glow = V.glow && large && V.lamps, look = V.look;
+    const int glow = V.glow && large && V.lamps, look = V.look, shade = V.shade && V.can_shade && large;
+    const float area[4] = {(float)a[0] / (float)V.W, (float)a[1] / (float)V.H, (float)a[2] / (float)V.W, (float)a[3] / (float)V.H};
     int i;
     V.tested = V.lamps = 0;
-    if (!(glow || look) || a[2] <= a[0] || a[3] <= a[1]) return;
+    if (!(glow || look || shade || V.soft) || a[2] <= a[0] || a[3] <= a[1]) return;
     for (i = 0; i < V.ndone; i++) if (!memcmp(V.done_at[i], a, sizeof V.done_at[i])) return;        /* once each */
     if (V.ndone < 8) memcpy(V.done_at[V.ndone++], a, sizeof V.done_at[0]);
     pass_end();
-    if (V.main.ms) resolve();
-    else {
-        turn(V.f->cb, V.main.color.img, COLOR, 0, 1, L_ATT, L_SRC);
-        turn(V.f->cb, V.picture.img, COLOR, 0, 1, L_NEW, L_DST);
-        blit(&V.main.color, V.picture.img, 0, 0, (int)V.W, (int)V.H);
-        turn(V.f->cb, V.main.color.img, COLOR, 0, 1, L_SRC, L_ATT);
-        turn(V.f->cb, V.picture.img, COLOR, 0, 1, L_DST, L_SRC);
-    }
+    main_to_picture();
     turn(V.f->cb, V.picture.img, COLOR, 0, 1, L_SRC, L_TEX);
+    if (shade) {
+        turn(V.f->cb, V.main.depth.img, depth_aspect(), 0, 1, VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL, VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL);
+        glow_step(3, &V.sh[0], V.depth_set, 0, 0, V.shade > 1 ? 8.0f : 4.5f, area);
+        glow_step(4, &V.sh[1], V.sh[0].set, 0, 0, 0, area);
+        turn(V.f->cb, V.main.depth.img, depth_aspect(), 0, 1, VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL, VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL);
+    }
     if (glow) {
-        const float area[4] = {(float)a[0] / (float)V.W, (float)a[1] / (float)V.H, (float)a[2] / (float)V.W, (float)a[3] / (float)V.H};
-        glow_step(0, &V.g[0], V.picture_set, 1.0f / (float)V.g[0].w, 1.0f / (float)V.g[0].h, area);
-        for (i = 1; i < GLOWS; i++) glow_step(1, &V.g[i], V.g[i - 1].set, 1.0f / (float)V.g[i - 1].w, 1.0f / (float)V.g[i - 1].h, area);
-        for (i = GLOWS - 2; i >= 0; i--) glow_step(2, &V.g[i], V.g[i + 1].set, 1.0f / (float)V.g[i + 1].w, 1.0f / (float)V.g[i + 1].h, area);
+        glow_step(0, &V.g[0], V.picture_set, 1.0f / (float)V.g[0].w, 1.0f / (float)V.g[0].h, 0, area);
+        for (i = 1; i < GLOWS; i++) glow_step(1, &V.g[i], V.g[i - 1].set, 1.0f / (float)V.g[i - 1].w, 1.0f / (float)V.g[i - 1].h, 0, area);
+        for (i = GLOWS - 2; i >= 0; i--) glow_step(2, &V.g[i], V.g[i + 1].set, 1.0f / (float)V.g[i + 1].w, 1.0f / (float)V.g[i + 1].h, 0, area);
     }
     pass_begin();
     {
-        PostPush u = {0, 0, (V.glow > 1 ? 3.0f : 1.4f) * (float)(a[3] - a[1]) / (float)V.H, 0, {0, 0, 1, 1}};
+        PostPush u = {0, 0, (V.glow > 1 ? 3.0f : 1.4f) * (float)(a[3] - a[1]) / (float)V.H, V.soft ? 1.0f : 0, {0, 0, 1, 1}};
         VkRect2D sc = {{a[0], a[1]}, {(uint32_t)(a[2] - a[0]), (uint32_t)(a[3] - a[1])}};
-        VkDescriptorSet set[2];
-        set[0] = V.picture_set; set[1] = V.g[0].set;
-        vkCmdBindPipeline(V.f->cb, VK_PIPELINE_BIND_POINT_GRAPHICS, V.look_pipe[look][glow]);
+        VkDescriptorSet set[3];
+        set[0] = V.picture_set; set[1] = V.g[0].set; set[2] = V.sh[1].set;
+        vkCmdBindPipeline(V.f->cb, VK_PIPELINE_BIND_POINT_GRAPHICS, V.look_pipe[look][glow][shade]);
         vkCmdSetScissor(V.f->cb, 0, 1, &sc);
-        vkCmdBindDescriptorSets(V.f->cb, VK_PIPELINE_BIND_POINT_GRAPHICS, V.post_pl, 0, 2, set, 0, NULL);
+        vkCmdBindDescriptorSets(V.f->cb, VK_PIPELINE_BIND_POINT_GRAPHICS, V.post_pl, 0, 3, set, 0, NULL);
         vkCmdPushConstants(V.f->cb, V.post_pl, VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof u, &u);
         vkCmdDraw(V.f->cb, 3, 1, 0, 0);
     }
@@ -825,9 +863,10 @@ static void scene_done(void) {
     V.cur_pipe = VK_NULL_HANDLE; V.cur_set = VK_NULL_HANDLE; V.cur_buf = VK_NULL_HANDLE; V.push_ok = 0;
 }
 
-void vk_effects(int glow, int look, int race) {
+void vk_effects(int glow, int look, int shade, float fog, int race) {
     if (V.tested && !race) scene_done();
-    V.glow = SDL_clamp(glow, 0, 2); V.look = SDL_clamp(look, 0, 2); V.race = race;
+    V.glow = SDL_clamp(glow, 0, 2); V.look = SDL_clamp(look, 0, 2); V.shade = SDL_clamp(shade, 0, 2); V.race = race;
+    V.fog = V.soft && race ? fog : 0;
 }
 
 /* A light: small sprites flat to the viewer. In the sky (before anything with a depth test) that is the sun or the
@@ -838,15 +877,42 @@ static int is_lamp(const GfxState *s, int prim, const GfxVertex *v, uint32_t n) 
     uint32_t i;
     if (prim != GFX_TRIS || !s->blend || s->tex <= 0 || s->tex >= MAX_TEX || n < 3) return 0;
     t = &V.tex[s->tex];
-    if (!t->made || t->im.w > 64 || t->im.h > 64) return 0;
+    if (!t->made || t->gw > 64 || t->gh > 64 || v[0].rhw > 0.5f) return 0;         /* so near: a raindrop on the glass */
     if (s->depth_test ? s->blend_fn != GFX_BLEND_ADD : V.ndone || V.tested || n != 6 || s->blend_fn > GFX_BLEND_ADD || SDL_fabsf(v[0].x - v[1].x) + SDL_fabsf(v[0].x - v[2].x) > (float)V.W * 0.5f) return 0;
     for (i = 0; i + 2 < n; i += 3) if (v[i].rhw != v[i + 1].rhw || v[i].rhw != v[i + 2].rhw) return 0;
     return 1;
 }
 
+/* A headlight's light on a surface: added to it, and its corners' rhw are the lamp's, not the viewer's. */
+static int is_beam(const GfxState *s, int prim, const GfxVertex *v, uint32_t n) {
+    uint32_t i, off = 0;
+    if (prim != GFX_TRIS || !gfx_light_pass(s) || s->tex <= 0) return 0;
+    for (i = 0; i < n; i++) off += SDL_fabsf(1.0f - 0.8f * v[i].rhw - v[i].z) > 0.004f;
+    return off * 2 > n;
+}
+
+/* How bright the surfaces are that headlights fall on, without them: a lamp counts for more the darker it is. The
+ * game draws some of the ground and then the lights on it, so it is what came since the last light. */
+static float g_log[256];
+static void measure(const GfxState *s, const GfxVertex *v, uint32_t n) {
+    uint32_t i;
+    if (!s->depth_test || s->blend_fn != GFX_BLEND_ALPHA) return;
+    if (!g_log[255]) for (i = 0; i < 256; i++) g_log[i] = SDL_logf(((float)i + 2.0f) / 255.0f);
+    for (i = 0; i < n; i += 3) {         /* by their logarithms, so that a few bright ones do not decide it */
+        V.ground[0] += g_log[v[i].color >> 16 & 255]; V.ground[1] += g_log[v[i].color >> 8 & 255]; V.ground[2] += g_log[v[i].color & 255];
+    }
+    V.ground_n += (n + 2) / 3;
+}
+static void measured(void) {
+    int i;
+    for (i = 0; i < 3; i++) { V.light_sum[i] += V.ground[i]; V.ground[i] = 0; }
+    V.light_n += V.ground_n; V.ground_n = 0;
+}
+
 void vk_draw(const GfxState *s, int prim, const GfxVertex *v, uint32_t n) {
+    Tex *t = s->tex > 0 && s->tex < MAX_TEX && V.tex[s->tex].made ? &V.tex[s->tex] : NULL;
     int lamp = 0;
-    if (V.race && !V.is_small && (V.glow || V.look)) {
+    if (V.race && !V.is_small && (V.glow || V.look || V.shade || V.soft)) {
         if (V.tested && !s->depth_test) scene_done();
         if (V.glow) { lamp = is_lamp(s, prim, v, n) ? 2 : 1; V.lamps += lamp == 2; }
         if (s->depth_test) {
@@ -854,8 +920,16 @@ void vk_draw(const GfxState *s, int prim, const GfxVertex *v, uint32_t n) {
             V.scene[0] = SDL_clamp(V.sx0, 0, (int)V.W); V.scene[1] = SDL_clamp(V.sy0, 0, (int)V.H);
             V.scene[2] = SDL_clamp(V.sx1, 0, (int)V.W); V.scene[3] = SDL_clamp(V.sy1, 0, (int)V.H);
         }
+        if (V.soft) {
+            measure(s, v, n);
+            if (lamp < 2 && is_beam(s, prim, v, n)) {
+                measured();
+                draw_with(s, prim, v, n, t, lamp, 1); draw_with(s, prim, v, n, t, lamp, 2);
+                return; }
+        }
     }
-    draw_with(s, prim, v, n, s->tex > 0 && s->tex < MAX_TEX && V.tex[s->tex].made ? &V.tex[s->tex] : NULL, lamp);
+    if (V.race && V.shade && is_smoke(s, prim, v, n)) { GfxState a = *s; a.depth_write = 0; draw_with(&a, prim, v, n, t, lamp, 0); return; }
+    draw_with(s, prim, v, n, t, lamp, 0);
 }
 
 void vk_viewport(int x0, int y0, int x1, int y1) {
@@ -917,9 +991,11 @@ void vk_write_rows(const uint32_t *argb, uint32_t y0, uint32_t y1, uint32_t widt
     for (i = 0; i < 6; i++) { q[i].rhw = 1; q[i].color = 0xFFFFFFFFu; q[i].spec = 0xFF000000u; }
     s.texop = GFX_TEX_DECAL;
     vk_viewport(0, 0, (int)t->w, (int)t->h);
-    draw_with(&s, GFX_TRIS, q, 6, &V.screen, 0);
+    draw_with(&s, GFX_TRIS, q, 6, &V.screen, 0, 0);
     vk_viewport(sx0, sy0, sx1, sy1);
 }
+
+static void blit(const Image *src, VkImage dst, int x, int y, int w, int h);
 
 /* ---- reading ------------------------------------------------------------------------ */
 /* main's samples averaged into picture, which is left ready to be copied from */
@@ -960,12 +1036,33 @@ static void read_image(const Image *im, VkImageLayout after, uint32_t *argb) {
     memcpy(argb, V.rbp, (size_t)n);
 }
 
+/* soft: picture, which is ready to be copied from, in 8 bits */
+static void to_plain(void) {
+    turn(V.f->cb, V.plain.img, COLOR, 0, 1, L_NEW, L_DST);
+    blit(&V.picture, V.plain.img, 0, 0, (int)V.W, (int)V.H);
+    turn(V.f->cb, V.plain.img, COLOR, 0, 1, L_DST, L_SRC);
+}
+
+/* main as it is, in picture, which is left ready to be copied from */
+static void main_to_picture(void) {
+    if (V.main.ms) { resolve(); return; }
+    turn(V.f->cb, V.main.color.img, COLOR, 0, 1, L_ATT, L_SRC);
+    turn(V.f->cb, V.picture.img, COLOR, 0, 1, L_NEW, L_DST);
+    blit(&V.main.color, V.picture.img, 0, 0, (int)V.W, (int)V.H);
+    turn(V.f->cb, V.main.color.img, COLOR, 0, 1, L_SRC, L_ATT);
+    turn(V.f->cb, V.picture.img, COLOR, 0, 1, L_DST, L_SRC);
+}
+
 void vk_read(uint32_t *argb) {
     pass_end();
-    if (target()->ms) { resolve(); read_image(&V.picture, L_SRC, argb); }
+    if (target() == &V.main && V.soft) { main_to_picture(); to_plain(); read_image(&V.plain, L_SRC, argb); }
+    else if (target()->ms) { resolve(); read_image(&V.picture, L_SRC, argb); }
     else { turn(V.f->cb, target()->color.img, COLOR, 0, 1, L_ATT, L_SRC); read_image(&target()->color, L_ATT, argb); }
 }
-void vk_read_picture(uint32_t *argb) { read_image(V.out, L_SRC, argb); }
+void vk_read_picture(uint32_t *argb) {
+    if (V.soft) { if (V.out != &V.picture) return; to_plain(); read_image(&V.plain, L_SRC, argb); }
+    else read_image(V.out, L_SRC, argb);
+}
 
 /* ---- the window --------------------------------------------------------------------- */
 static void swap_kill(void) {
@@ -1055,6 +1152,12 @@ void vk_present(int vsync, int r[4], const VkHooks *hk) {
     int ww = 0, wh = 0, shown = 0, back = 0;
     if (V.tested) scene_done();
     V.ndone = 0;
+    if (V.light_n > 50) {
+        int i;
+        for (i = 0; i < 3; i++) V.light[i] += (SDL_expf((float)(V.light_sum[i] / V.light_n)) - V.light[i]) * (V.light[i] > 0 ? 0.1f : 1.0f);
+    }
+    memset(V.light_sum, 0, sizeof V.light_sum); V.light_n = 0;
+    memset(V.ground, 0, sizeof V.ground); V.ground_n = 0;
     pass_end();
     if (V.is_small) {                    /* the mode-sized surface, scaled into the display one */
         int x0 = SDL_clamp(V.dx, 0, (int)V.W), y0 = SDL_clamp(V.dy, 0, (int)V.H), x1 = SDL_clamp(V.dx + V.dw, x0, (int)V.W), y1 = SDL_clamp(V.dy + V.dh, y0, (int)V.H);
@@ -1066,7 +1169,7 @@ void vk_present(int vsync, int r[4], const VkHooks *hk) {
         if (x1 > x0 && y1 > y0) blit(&V.small.color, V.picture.img, x0, y0, x1 - x0, y1 - y0);
         turn(V.f->cb, V.picture.img, COLOR, 0, 1, L_DST, L_SRC);
         turn(V.f->cb, V.small.color.img, COLOR, 0, 1, L_SRC, L_ATT);
-    } else if (V.main.ms) { V.out = &V.picture; resolve(); }
+    } else if (V.main.ms || V.soft) { V.out = &V.picture; main_to_picture(); }
     else { V.out = &V.main.color; back = 1; turn(V.f->cb, V.main.color.img, COLOR, 0, 1, L_ATT, L_SRC); }
     hk->picture();
 
@@ -1155,6 +1258,7 @@ static int pick(void) {
 
 static VkSampleCountFlagBits samples_for(int want) {
     VkSampleCountFlags can = V.prop.limits.framebufferColorSampleCounts & V.prop.limits.framebufferDepthSampleCounts;
+    if (V.can_shade && !(V.prop.limits.sampledImageDepthSampleCounts & VK_SAMPLE_COUNT_4_BIT)) V.can_shade = 0;
     int s = 8;
     for (; s > 1; s /= 2) if (s <= want && can & (VkSampleCountFlags)s) return (VkSampleCountFlagBits)s;
     return VK_SAMPLE_COUNT_1_BIT;
@@ -1163,14 +1267,17 @@ static VkSampleCountFlagBits samples_for(int want) {
 /* the surfaces for V.W x V.H with V.samples */
 static int surfaces(void) {
     if (V.W > V.prop.limits.maxImageDimension2D || V.H > V.prop.limits.maxImageDimension2D) return 0;
-    if (!target_make(&V.main, V.W, V.H, V.samples != VK_SAMPLE_COUNT_1_BIT)) return 0;
-    if (image_make(&V.picture, V.W, V.H, 1, COLOR_FMT, VK_SAMPLE_COUNT_1_BIT, VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_SAMPLED_BIT, COLOR)) return 1;
+    if (!target_make(&V.main, V.W, V.H, 1)) return 0;
+    if (image_make(&V.picture, V.W, V.H, 1, V.fmt, VK_SAMPLE_COUNT_1_BIT, VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_SAMPLED_BIT, COLOR)) {
+        if (!V.soft || image_make(&V.plain, V.W, V.H, 1, COLOR_FMT, VK_SAMPLE_COUNT_1_BIT, VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT, COLOR)) return 1;
+        image_kill(&V.picture);
+    }
     vkDestroyFramebuffer(V.dev, V.main.fb, NULL); image_kill(&V.main.color); image_kill(&V.main.depth);
     memset(&V.main, 0, sizeof V.main);
     return 0;
 }
 
-static int start(SDL_Window *win, uint32_t less_w, uint32_t less_h, int samples, float aniso, char *err, size_t errlen) {
+static int start(SDL_Window *win, uint32_t less_w, uint32_t less_h, int samples, float aniso, int soft, char *err, size_t errlen) {
     PFN_vkGetInstanceProcAddr gipa = (PFN_vkGetInstanceProcAddr)SDL_Vulkan_GetVkGetInstanceProcAddr();
     PFN_vkCreateInstance create;
     PFN_vkEnumerateInstanceVersion version;
@@ -1212,10 +1319,11 @@ static int start(SDL_Window *win, uint32_t less_w, uint32_t less_h, int samples,
         VkFormatProperties fp;
         for (i = getenv("NFS3_VK_D32") ? 2 : 0; i < 3; i++) {
             vkGetPhysicalDeviceFormatProperties(V.pd, f[i], &fp);
-            if (fp.optimalTilingFeatures & VK_FORMAT_FEATURE_DEPTH_STENCIL_ATTACHMENT_BIT) { V.depth_fmt = f[i]; break; }
+            if (fp.optimalTilingFeatures & VK_FORMAT_FEATURE_DEPTH_STENCIL_ATTACHMENT_BIT) { V.depth_fmt = f[i]; V.can_shade = (fp.optimalTilingFeatures & VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT) != 0; break; }
         }
         if (i == 3) { snprintf(err, errlen, "no depth buffer"); return 0; }
     }
+    V.soft = soft != 0; V.fmt = soft ? VK_FORMAT_R16G16B16A16_SFLOAT : COLOR_FMT;
     snprintf(err, errlen, "Vulkan could not be set up");
     for (i = 0; i < FRAMES; i++) {
         Frame *f = &V.fr[i];
@@ -1271,9 +1379,9 @@ static int start(SDL_Window *win, uint32_t less_w, uint32_t less_h, int samples,
     return 1;
 }
 
-int vk_start(SDL_Window *win, uint32_t *width, uint32_t *height, uint32_t less_w, uint32_t less_h, int *samples, float *aniso, char *err, size_t errlen) {
+int vk_start(SDL_Window *win, uint32_t *width, uint32_t *height, uint32_t less_w, uint32_t less_h, int *samples, float *aniso, int soft, char *err, size_t errlen) {
     V.win = win; V.W = *width; V.H = *height;
-    if (start(win, less_w, less_h, *samples, *aniso, err, errlen)) {
+    if (start(win, less_w, less_h, *samples, *aniso, soft, err, errlen)) {
         g_trying = 0;
         *width = V.W; *height = V.H; *samples = V.samples == VK_SAMPLE_COUNT_1_BIT ? 0 : (int)V.samples; *aniso = V.aniso;
         return 1;

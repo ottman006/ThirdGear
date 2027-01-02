@@ -73,6 +73,9 @@ void rt_det_start(void) {
     rt_log("det: deterministic mode%s", g_det_end ? "" : " (no frame limit)");
 }
 static uint64_t det_hash(uint32_t lo, uint32_t hi, uint64_t h) {
+    static int off = -1;
+    if (off < 0) off = getenv("NFS3_SKIP") != NULL;     /* gfx_gl.c: only the picture matters then */
+    if (off) return h;
     uint32_t a;
     for (a = lo; a + 8 <= hi; a += 8) { uint64_t v; memcpy(&v, x86_mem + a, 8); h = (h ^ v) * 0x100000001B3ull; h ^= h >> 29; }
     return h;
@@ -703,11 +706,11 @@ static const char g_cfg_default[] =
 #endif
     ;
 
-static struct { char key[32], val[64]; } g_cfg[32];
+static struct { char key[32], val[64]; } g_cfg[96];
 static int g_ncfg = -1;
 
 static void cfg_parse(const char *text) {
-    while (*text && g_ncfg < 32) {
+    while (*text && g_ncfg < 96) {
         const char *e = strchr(text, '\n'), *eq;
         size_t len = e ? (size_t)(e - text) : strlen(text);
         char line[128], *k, *v, *t;
@@ -808,7 +811,7 @@ void rt_cfg_save(const char *key, const char *val) {
     int i;
     rt_cfg_str(key, NULL);              /* the file is loaded (and written, if there was none) */
     for (i = g_ncfg - 1; i >= 0 && strcmp(g_cfg[i].key, key); i--) {}
-    if (i < 0 && g_ncfg < 32) { i = g_ncfg++; snprintf(g_cfg[i].key, sizeof g_cfg[0].key, "%s", key); }
+    if (i < 0 && g_ncfg < 96) { i = g_ncfg++; snprintf(g_cfg[i].key, sizeof g_cfg[0].key, "%s", key); }
     if (i >= 0) snprintf(g_cfg[i].val, sizeof g_cfg[0].val, "%s", val);
     snprintf(path, sizeof path, "%s/port.txt", g_cfg_root[0] ? g_cfg_root : g_user_root[0] ? g_user_root : g_host_root);
     if (!(buf = (char *)malloc(65536 + 1))) return;

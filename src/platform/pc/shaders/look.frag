@@ -3,13 +3,21 @@
 layout(push_constant) uniform P { vec2 texel; float amount; float look; vec4 area; } p;
 layout(constant_id = 0) const int LOOK = 0;             /* 0 original, 1 vivid, 2 warm sunset */
 layout(constant_id = 1) const int GLOW = 0;
+layout(constant_id = 2) const int SHADE = 0;
 layout(set = 0, binding = 0) uniform sampler2D u_tex;
 layout(set = 1, binding = 0) uniform sampler2D u_glow;
+layout(set = 2, binding = 0) uniform sampler2D u_shade;
 layout(location = 0) in vec2 v_uv;
 layout(location = 0) out vec4 o;
 float grey(vec3 c) { return dot(c, vec3(0.299, 0.587, 0.114)); }
 void main() {
     vec3 c = texelFetch(u_tex, ivec2(gl_FragCoord.xy), 0).rgb;
+    if (p.look > 0.5) {                                 /* smooth light goes over what a screen shows: eased in, colour kept */
+        float m = max(c.r, max(c.g, c.b));
+        if (m > 0.65) c *= (0.65 + 0.35 * (1.0 - exp((0.65 - m) / 0.35))) / m;
+    }
+    c = min(c, vec3(1.0));
+    if (SHADE == 1) c *= mix(texture(u_shade, v_uv).r, 1.0, 0.45 * grey(c));      /* light evens it out */
     if (GLOW == 1) {
         vec3 g = texture(u_glow, v_uv).rgb * p.amount;
         g /= 1.0 + max(g.r, max(g.g, g.b));             /* a strong red light stays red, and does not turn white */

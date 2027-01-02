@@ -25,12 +25,15 @@
 
 #include "gfx.h"
 #include "gfx_vk.h"
+#include "texpack.h"
 #include "plat.h"
 #include "rt.h"
 
 void input_sdl_init(void);
 void input_sdl_event(const SDL_Event *e);
 int input_look_button(const SDL_Event *e);
+float thrash_fog_density(void);          /* thrash.c */
+char g_textures[1024];                  /* main_pc.c: --textures, the folder with the texture packs */
 
 int gfx_fullscreen = -1;                /* main_pc.c: --fullscreen 1, --windowed 0; -1: port.txt fullscreen */
 
@@ -41,6 +44,7 @@ typedef struct Cmd {
     int op;
     int i[6];
     uint32_t u;
+    float fog;
     GfxState st;
     void *data;
     SDL_Semaphore *done;
@@ -58,6 +62,7 @@ static struct {
     SDL_Semaphore *ready;
     int next_tex;
     uint8_t used[MAX_TEX];               /* game side: which ids are taken */
+    struct { uint32_t w, h, levels; int ours; } game[MAX_TEX];         /* game side: as the game made it; ours: a pack's picture is there instead */
     /* render thread */
     SDL_Window *win;
     int vk;                              /* Vulkan draws (gfx_vk.c) */
@@ -387,8 +392,10 @@ static void save_bmp(uint32_t frame) {
     }
     free(px);
 }
+static uint32_t shot_frame;
+static void maybe_shot_skip(void) { shot_frame++; }
 static void maybe_shot(void) {
-    static uint32_t frame;
+#define frame shot_frame
     const char *e = getenv("NFS3_SHOT");
     frame++;
     if (frame % 300 == 0) {
@@ -413,6 +420,7 @@ static void maybe_shot(void) {
         i++;
         e = *end ? end + 1 : end;
     }
+#undef frame
 }
 
 /* point drawing at the current surface: the display-sized one or the mode-sized one */
@@ -502,22 +510,24 @@ static void fps_draw(int px, int py, int pw, int ph) {
 
 /* Glow and colours (port.txt glow = off, soft or strong; colors = original, vivid or sunset), in Vulkan only.
  * F10, or a controller's right stick pressed in, goes to the next colours while you drive, and that is kept. */
-static int fx_glow = -1, fx_look;
+static int fx_glow = -1, fx_look, fx_shade;
 static const char *const look_key[] = {"original", "vivid", "sunset"}, *const look_name[] = {"ORIGINAL", "VIVID", "WARM SUNSET"};
-static void effects(int race) {
+static void effects(int race, float fog) {
     if (fx_glow < 0) {
         const char *g = rt_cfg_str("glow", "off"), *c = rt_cfg_str("colors", "original");
         int i;
         fx_glow = !SDL_strcasecmp(g, "soft") ? 1 : !SDL_strcasecmp(g, "strong") ? 2 : 0;
         for (i = 0; i < 3; i++) if (!SDL_strcasecmp(c, look_key[i])) fx_look = i;
-        if (fx_glow || fx_look) rt_log("gfx: glow %s, colors %s", fx_glow == 2 ? "strong" : fx_glow ? "soft" : "off", look_key[fx_look]);
+        g = rt_cfg_str("contact_shading", "off");
+        fx_shade = !SDL_strcasecmp(g, "soft") ? 1 : !SDL_strcasecmp(g, "strong") ? 2 : 0;
+        if (fx_glow || fx_look || fx_shade) rt_log("gfx: glow %d, colors %s, contact shading %d", fx_glow, look_key[fx_look], fx_shade);
     }
-    vk_effects(fx_glow, fx_look, race);
+    vk_effects(fx_glow, fx_look, fx_shade, fog, race);
 }
 static void next_look(void) {
     if (!rt_race_display) return;
     if (G.vk) {
-        effects(1);
+        effects(1, 0);
         fx_look = (fx_look + 1) % 3;
         rt_cfg_save("colors", look_key[fx_look]);
         snprintf(told, sizeof told, "COLORS: %s", look_name[fx_look]);
@@ -602,8 +612,8 @@ static void execute_vk(Cmd *c) {
     switch (c->op) {
     case C_VIEWPORT: vk_viewport(i[0], i[1], i[2], i[3]); break;
     case C_CLEAR: vk_clear(i[0], i[1], i[2], i[3], c->u, i[4], i[5]); break;
-    case C_DRAW: effects(c->u != 0); vk_draw(&c->st, i[0], (const GfxVertex *)c->data, (uint32_t)i[1]); break;
-    case C_TEXNEW: vk_tex_new(i[0], (uint32_t)i[1], (uint32_t)i[2], (uint32_t)i[3]); break;
+    case C_DRAW: effects(c->u != 0, c->fog); vk_draw(&c->st, i[0], (const GfxVertex *)c->data, (uint32_t)i[1]); break;
+    case C_TEXNEW: vk_tex_new(i[0], (uint32_t)i[1], (uint32_t)i[2], (uint32_t)i[3], (uint32_t)i[4], (uint32_t)i[5]); break;
     case C_TEXUP: vk_tex_upload(i[0], (uint32_t)i[1], (uint32_t)i[2], (uint32_t)i[3], (const uint32_t *)c->data); break;
     case C_TEXFREE: vk_tex_free(i[0]); break;
     case C_READ: vk_read((uint32_t *)c->data); c->data = NULL; break;
@@ -615,7 +625,17 @@ static void execute_vk(Cmd *c) {
     }
 }
 
+/* NFS3_SKIP=n (debug aid): nothing is drawn before presented frame n, to be there sooner */
+static int skip(Cmd *c) {
+    static long n = -1, at;
+    if (n < 0) { const char *e = getenv("NFS3_SKIP"); n = e ? atol(e) : 0; }
+    if (at >= n) return 0;
+    if (c->op == C_PRESENT) { at++; maybe_shot_skip(); SDL_LockMutex(G.m); G.frames_queued--; SDL_SignalCondition(G.frame_cv); SDL_UnlockMutex(G.m); return 1; }
+    return c->op == C_DRAW || c->op == C_CLEAR || c->op == C_WRITE;
+}
+
 static void execute(Cmd *c) {
+    if (skip(c)) return;
     if (G.vk && c->op != C_PRESENT) { execute_vk(c); return; }
     switch (c->op) {
     case C_VIEWPORT:
@@ -638,6 +658,7 @@ static void execute(Cmd *c) {
         SDL_UnlockMutex(G.m);
         break;
     case C_TEXNEW:
+        if (G.tex[c->i[0]]) glDeleteTextures(1, &G.tex[c->i[0]]);       /* another size for it */
         glGenTextures(1, &G.tex[c->i[0]]);
         glBindTexture(GL_TEXTURE_2D, G.tex[c->i[0]]);
         G.tex_levels[c->i[0]] = (uint8_t)(c->i[3] & 0xFF);
@@ -687,7 +708,7 @@ static int start_vk(void) {
     G.aniso = (float)rt_cfg_int("anisotropy", 16);
     G.win = window(SDL_WINDOW_VULKAN);
     if (!G.win) snprintf(why, sizeof why, "%s", SDL_GetError());
-    else if (vk_start(G.win, &G.W, &G.H, G.bw, G.bh, &G.samples, &G.aniso, why, sizeof why)) { G.TW = G.W; G.TH = G.H; return 1; }
+    else if (vk_start(G.win, &G.W, &G.H, G.bw, G.bh, &G.samples, &G.aniso, !SDL_strcasecmp(rt_cfg_str("lighting", "original"), "smooth"), why, sizeof why)) { G.TW = G.W; G.TH = G.H; return 1; }
     rt_log("gfx: no Vulkan (%s): OpenGL draws", why);
     if (G.win) SDL_DestroyWindow(G.win);
     G.win = NULL;
@@ -786,6 +807,7 @@ void gfx_open(uint32_t *width, uint32_t *height) {
     G.frame_cv = SDL_CreateCondition();
     G.ready = SDL_CreateSemaphore(0);
     G.next_tex = 1;
+    texpack_start(g_textures, rt_cfg_str("texture_pack", ""), !x86_det && rt_cfg_int("texture_save", 0));
     G.thread = SDL_CreateThread(render_thread, "render", NULL);
     SDL_WaitSemaphore(G.ready);
     *width = G.W; *height = G.H;
@@ -813,6 +835,7 @@ void gfx_draw(const GfxState *s, int prim, const GfxVertex *v, uint32_t n) {
     Cmd *c = cmd(C_DRAW);
     c->st = *s;
     c->u = rt_race_display != 0;
+    c->fog = thrash_fog_density();
     c->i[0] = prim; c->i[1] = (int)n;
     c->data = malloc(n * sizeof *v);
     memcpy(c->data, v, n * sizeof *v);
@@ -884,13 +907,46 @@ int gfx_tex_new(uint32_t w, uint32_t h, uint32_t levels) {
     while (G.used[id] || id == 0) { id = (id + 1) % MAX_TEX; if (id == G.next_tex) rt_fatal(NULL, "gfx: out of texture ids"); }
     G.next_tex = (id + 1) % MAX_TEX;
     G.used[id] = 1;
-    c->i[0] = id; c->i[1] = (int)w; c->i[2] = (int)h; c->i[3] = (int)levels;
+    c->i[0] = id; c->i[1] = c->i[4] = (int)w; c->i[2] = c->i[5] = (int)h; c->i[3] = (int)levels;
+    G.game[id].w = w; G.game[id].h = h; G.game[id].levels = levels; G.game[id].ours = 0;
     push(c);
     return id;
 }
 
-void gfx_tex_upload(int id, uint32_t level, uint32_t w, uint32_t h, const uint32_t *argb) {
+static void tex_level(int id, uint32_t level, uint32_t w, uint32_t h, void *data) {
     Cmd *c = cmd(C_TEXUP);
+    c->i[0] = id; c->i[1] = (int)level; c->i[2] = (int)w; c->i[3] = (int)h; c->data = data;
+    push(c);
+}
+static void tex_renew(int id, uint32_t w, uint32_t h, uint32_t levels) {         /* the same texture in another size */
+    Cmd *c = cmd(C_TEXNEW);
+    c->i[0] = id; c->i[1] = (int)w; c->i[2] = (int)h; c->i[3] = (int)levels; c->i[4] = (int)G.game[id].w; c->i[5] = (int)G.game[id].h;
+    push(c);
+}
+
+/* a texture pack's picture (texpack.c) in place of the game's texture, with smaller levels of its own */
+static int tex_ours(int id, uint32_t w, uint32_t h, const uint32_t *argb) {
+    uint32_t nw, nh, l, n = 1;
+    uint32_t *p = texpack_find(argb, w, h, &nw, &nh);
+    if (!p) {
+        if (G.game[id].ours) { G.game[id].ours = 0; tex_renew(id, G.game[id].w, G.game[id].h, G.game[id].levels); }
+        return 0;
+    }
+    while ((nw | nh) >> n) n++;
+    tex_renew(id, nw, nh, n | GFX_TEX_AUTOMIP);
+    for (l = 0; l < n; l++) {
+        uint32_t *half = l + 1 < n ? texpack_half(p, nw, nh) : NULL;
+        tex_level(id, l, nw, nh, p);
+        p = half; nw = nw > 1 ? nw / 2 : 1; nh = nh > 1 ? nh / 2 : 1;
+    }
+    G.game[id].ours = 1;
+    return 1;
+}
+
+void gfx_tex_upload(int id, uint32_t level, uint32_t w, uint32_t h, const uint32_t *argb) {
+    Cmd *c;
+    if (!level ? tex_ours(id, w, h, argb) : G.game[id].ours) return;
+    c = cmd(C_TEXUP);
     c->i[0] = id; c->i[1] = (int)level; c->i[2] = (int)w; c->i[3] = (int)h;
     c->data = malloc((size_t)w * h * 4);
     memcpy(c->data, argb, (size_t)w * h * 4);

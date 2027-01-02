@@ -1,4 +1,4 @@
-ThirdGear 1.7
+ThirdGear 1.8
 A native Linux port for your own copy of Need for Speed III: Hot Pursuit.
 Unofficial. Not affiliated with EA. Free.
 
@@ -18,9 +18,16 @@ FIRST START
 LAUNCHER
   Works with a mouse, the keyboard or a controller.
   M, or the top face button (Y), turns the music off and on. So does the speaker button.
-  Graphics engine (Graphics and sound) chooses OpenGL or Vulkan. Glow and Colors
-  need Vulkan. If the
+  Graphics engine (Graphics and sound) chooses OpenGL or Vulkan. Glow, Colors, Contact
+  shading and smooth Fog and headlights need Vulkan. If the
   game does not show with Vulkan, choose OpenGL again.
+  Supersampling is very heavy on the graphics card: 1.5x is about twice the work, 2x four times.
+  If the game slows down, turn it off first.
+  Texture packs: a pack is a folder in "ThirdGear Data/Textures". Choose it on the Texture packs
+  page. To make one, switch on "Save the game's textures", drive, and copy what you want to change
+  from "Saved from the game" into a folder of your own. Pictures may be PNG, JPG or TGA, any size up
+  to 4096. The first 16 characters of a name say which texture it is; the rest is up to you. Share
+  only pictures you made yourself: the game's own belong to EA.
   Cheats: "Unlock all cars and tracks" opens the bonus cars, the pursuit cars and Empire City
   while it is on. Your saves keep only what you really won.
   "Skip this launcher" (Graphics and sound) goes straight into the game. Press any button or

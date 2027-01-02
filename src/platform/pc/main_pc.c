@@ -294,6 +294,7 @@ int main(int argc, char **argv) {
         else if (!strcmp(argv[i], "--write-config")) cfg_only = 1;       /* the launcher: make port.txt when there is none */
         else if (!strcmp(argv[i], "--data") && i + 1 < argc) snprintf(g_user_root, sizeof g_user_root, "%s", argv[++i]), data = 1;   /* from the launcher */
 #if defined(NFS3_GAMELIB)
+        else if (!strcmp(argv[i], "--textures") && i + 1 < argc) { extern char g_textures[1024]; snprintf(g_textures, sizeof g_textures, "%s", argv[++i]); }
         else if (!strcmp(argv[i], "--overlay") && i + 1 < argc) { extern char g_overlay[1024]; snprintf(g_overlay, sizeof g_overlay, "%s", argv[++i]); }
         else if (!strcmp(argv[i], "--peers") && i + 1 < argc) { void ipx_peers(const char *file); ipx_peers(argv[++i]); }
 #endif

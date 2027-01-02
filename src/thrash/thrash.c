@@ -432,6 +432,10 @@ static const uint8_t *fog_rhw_table(void) {
     return fog_rhw_cur;
 }
 
+/* for a renderer that works fog out itself: its density where it goes by distance alone, exp(-density * distance), else 0 */
+float thrash_fog_density(void);
+float thrash_fog_density(void) { return T.fog_mode == 4 && !T.fog_alphas ? T.fog_density : 0.0f; }
+
 static const uint8_t *fog_z_table(void) {
     if (!fog_z_ok) {
         uint32_t k;

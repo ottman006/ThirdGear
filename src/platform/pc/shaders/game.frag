@@ -7,7 +7,8 @@ layout(constant_id = 1) const int TEXOP = 0;
 layout(constant_id = 2) const int SPEC = 0;
 layout(constant_id = 3) const int ATEST = 0;
 layout(constant_id = 4) const int AFUNC = 7;
-layout(constant_id = 5) const int FOG = 0;
+layout(constant_id = 5) const int FOG = 0;              /* 1 as the corners say, 2 worked out here */
+layout(constant_id = 6) const int BEAM = 0;             /* a headlight's light on a surface: 1 times the surface, 2 added but weaker */
 layout(set = 0, binding = 0) uniform sampler2D u_tex;
 layout(location = 0) in vec4 v_col;
 layout(location = 1) in vec4 v_spec;
@@ -32,5 +33,8 @@ void main() {
         if (!pass) discard;
     }
     if (FOG == 1) c.rgb = mix(p.fog.rgb, c.rgb, v_spec.a);
+    else if (FOG == 2) c.rgb = mix(p.fog.rgb, c.rgb, exp(-p.fog.a / gl_FragCoord.w));     /* fog.a: how dense; 1 / w is how far */
     o = clamp(c, 0.0, 1.0);
+    if (BEAM == 1) o = vec4(o.rgb * o.a * v_spec.a * p.fog.rgb, 0.0);                     /* fog: how strong, in each colour */
+    if (BEAM == 2) o.rgb *= p.fog.a;
 }
