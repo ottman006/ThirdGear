@@ -8,6 +8,11 @@ New, all off until you choose them (launcher, Graphics and sound). All need the 
 - Speed blur: the edges of the picture streak past the faster you go, while your car and the road
   ahead stay sharp. Soft or strong.
 
+Also new
+- Works with RecompLauncher (recomplauncher.com): it asks for your game folder, keeps your saves and
+  settings in its own place, and updates ThirdGear itself.
+- The launcher starts with the song Showcase 2. If you picked a song, yours stays.
+
 Fixed
 - At night, thin lines of light no longer show along ridges, banks, roofs and road edges in the
   distance, from headlights that fall on what is hidden behind them. Both engines.
