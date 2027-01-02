@@ -1,6 +1,6 @@
 #version 450
 /* Contact shading: how much of its surroundings each place is hemmed in by, from the depth buffer, at half size.
- * r: what light is left, g: how far. The game's projection: depth = 1 - 0.8 / w, and about 0.65 of the view's
+ * r: what light is left, g: how far. The game's projection: depth = 1 - 0.8 / w, and 2 / 3 of the screen's
  * height for one unit at a distance of one. */
 #ifdef MS
 #define DEPTH sampler2DMS
@@ -13,7 +13,7 @@ layout(push_constant) uniform P { vec2 texel; float amount; float look; vec4 are
 layout(set = 0, binding = 0) uniform DEPTH u_depth;
 layout(location = 0) in vec2 v_uv;
 layout(location = 0) out vec4 o;
-const float F = 0.65, R = 1.1, FAR = 70.0;
+const float F = 2.0 / 3.0, R = 1.1, FAR = 70.0;
 float far(ivec2 q) { return 0.8 / max(1.0 - texelFetch(u_depth, q, 0).r, 0.0008); }
 ivec2 dot_at(vec2 uv) { ivec2 s = SIZE; return clamp(ivec2(clamp(uv, p.area.xy, p.area.zw - 0.001) * vec2(s)), ivec2(0), s - 1); }
 vec2 mid, unit;
@@ -21,7 +21,7 @@ vec3 place(vec2 uv, float w) { return vec3((uv - mid) * unit * w, w); }
 vec3 at(vec2 uv) { ivec2 q = dot_at(uv); return place((vec2(q) + 0.5) / vec2(SIZE), far(q)); }       /* the place of that very dot, or slopes shade themselves */
 void main() {
     vec2 s = vec2(SIZE);
-    float h = (p.area.w - p.area.y) * s.y, w = far(dot_at(v_uv));
+    float h = s.y, w = far(dot_at(v_uv));
     mid = (p.area.xy + p.area.zw) * 0.5;
     unit = s / (F * h);
     o = vec4(1.0, w, 0.0, 1.0);

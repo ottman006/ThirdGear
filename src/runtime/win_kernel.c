@@ -382,6 +382,7 @@ int unlock_is_config(const char *path);
 void unlock_config_read(uint8_t *b, size_t n), unlock_config_write(uint8_t *b, size_t n);
 static FILE *g_config;                   /* config.dat while it is open and everything is unlocked (unlock.c) */
 #endif
+char rt_track_file[1024];
 API(CreateFileA) {
     const char *name = gstr(ARG(0));
     uint32_t access = ARG(1), disp = ARG(4);
@@ -394,6 +395,10 @@ API(CreateFileA) {
         rt_last_error(3); RET(7, INVALID);
     }
     snprintf(rt_last_file, sizeof rt_last_file, "%s", name);
+    {   /* which track is being loaded (the PC's ray tracing reads it too) */
+        const size_t n = strlen(host);
+        if (n > 4 && n < sizeof rt_track_file && (!strcmp(host + n - 4, ".frd") || !strcmp(host + n - 4, ".FRD"))) memcpy(rt_track_file, host, n + 1);
+    }
     if (plat_is_dir(host) == 1) { rt_last_error(5); RET(7, INVALID); }   /* as Windows; fopen on Linux opens a folder */
     rt_waiting = "opening a file";
     switch (disp) {

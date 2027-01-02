@@ -17,7 +17,7 @@ layout(set = 0, binding = 0) uniform DEPTH u_depth;
 layout(set = 1, binding = 0) uniform sampler2D u_tex;
 layout(location = 0) in vec2 v_uv;
 layout(location = 0) out vec4 o;
-const float F = 0.65, FAR = 110.0;
+const float F = 2.0 / 3.0, FAR = 110.0;
 ivec2 dot_at(vec2 uv) { ivec2 s = SIZE; return clamp(ivec2(clamp(uv, p.area.xy, p.area.zw - 0.001) * vec2(s)), ivec2(0), s - 1); }
 float far(ivec2 q) { return 0.8 / max(1.0 - texelFetch(u_depth, q, 0).r, 0.0008); }
 vec2 mid, unit;
@@ -31,7 +31,7 @@ float noise(vec2 a) {
 }
 void main() {
     vec2 s = vec2(SIZE), t = 1.0 / s, here = (vec2(dot_at(v_uv)) + 0.5) * t;
-    float h = (p.area.w - p.area.y) * s.y, w = far(dot_at(v_uv));
+    float h = s.y, w = far(dot_at(v_uv));
     mid = (p.area.xy + p.area.zw) * 0.5; unit = s / (F * h);
     o = vec4(0.0);
     if (w > FAR || w < 1.2 || any(lessThan(v_uv, p.area.xy)) || any(greaterThan(v_uv, p.area.zw))) return;

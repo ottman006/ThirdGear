@@ -37,7 +37,7 @@ char g_textures[1024];                  /* main_pc.c: --textures, the folder wit
 
 int gfx_fullscreen = -1;                /* main_pc.c: --fullscreen 1, --windowed 0; -1: port.txt fullscreen */
 
-enum { C_VIEWPORT, C_CLEAR, C_DRAW, C_PRESENT, C_TEXNEW, C_TEXUP, C_TEXFREE, C_READ, C_WRITE, C_TARGET, C_VIEW };
+enum { C_VIEWPORT, C_CLEAR, C_DRAW, C_PRESENT, C_TEXNEW, C_TEXUP, C_TEXFREE, C_READ, C_WRITE, C_TARGET, C_VIEW, C_MESH, C_SCENE };
 
 typedef struct Cmd {
     struct Cmd *next;
@@ -625,6 +625,8 @@ static void execute_vk(Cmd *c) {
     case C_READ: vk_read((uint32_t *)c->data); c->data = NULL; break;
     case C_WRITE: vk_write_rows((const uint32_t *)c->data, (uint32_t)i[0], (uint32_t)i[1], (uint32_t)i[2]); break;
     case C_VIEW: vk_view((const VkView *)c->data); break;
+    case C_MESH: vk_rt_mesh(i[0], (RtMesh *)c->data); break;
+    case C_SCENE: vk_rt_scene((const RtScene *)c->data); break;
     case C_TARGET:
         G.small = i[0] != 0; G.dx = i[2]; G.dy = i[3]; G.dw = i[4]; G.dh = i[5];       /* for gfx_window_to_game */
         vk_target((uint32_t)i[0], (uint32_t)i[1], i[2], i[3], i[4], i[5]);
@@ -714,6 +716,7 @@ static int start_vk(void) {
     G.samples = want <= 1 ? 0 : want;
     G.aniso = (float)rt_cfg_int("anisotropy", 16);
     G.win = window(SDL_WINDOW_VULKAN);
+    vk_rt_want(SDL_strcasecmp(rt_cfg_str("ray_tracing", "off"), "on") == 0);
     if (!G.win) snprintf(why, sizeof why, "%s", SDL_GetError());
     else if (vk_start(G.win, &G.W, &G.H, G.bw, G.bh, &G.samples, &G.aniso, !SDL_strcasecmp(rt_cfg_str("lighting", "original"), "smooth"), why, sizeof why)) { G.TW = G.W; G.TH = G.H; return 1; }
     rt_log("gfx: no Vulkan (%s): OpenGL draws", why);
@@ -844,6 +847,11 @@ void gfx_vertex_touch(GfxVertex *v, uint32_t n) { (void)v; (void)n; }
  * each, +0x14 the place, +0x2c its right, up and front. The players' cars: 0x5e1124 and 0x9ac on, +0xa0 how they
  * move. 0x6fd4cc: the weather. */
 static int g_viewed;
+static void mesh_send(int id, RtMesh *m) {
+    Cmd *c = cmd(C_MESH);
+    c->i[0] = id; c->data = malloc(sizeof *m); memcpy(c->data, m, sizeof *m);
+    push(c);
+}
 static void view_send(void) {
     VkView *v = (VkView *)calloc(2, sizeof *v);
     Cmd *c = cmd(C_VIEW);
@@ -863,6 +871,11 @@ static void view_send(void) {
     }
     c->data = v;
     push(c);
+    if (vk_rt_on()) {
+        RtScene *s = (RtScene *)malloc(sizeof *s);
+        rtscene_now(s, mesh_send);
+        c = cmd(C_SCENE); c->data = s; push(c);
+    }
 }
 
 static void draw_cmd(const GfxState *s, int prim, const GfxVertex *v, uint32_t n) {
